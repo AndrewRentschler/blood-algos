@@ -1,0 +1,101 @@
+{
+  "tag": "rtree-par-i9-12900h",
+  "captured_at": "2026-12-27T14:27:24.498Z",
+  "host": "linux-x64",
+  "note": "blood-par-mt uses std.tasks (caps: [.Scheduler], multi-threaded); blood-seq-1t and c-soa4-1t are single-threaded baselines (no OpenMP/pthreads C peer built).",
+  "rounds": 51,
+  "load_before": [
+    1.75,
+    1.36,
+    1.03
+  ],
+  "load_after": [
+    2.19,
+    1.53,
+    1.1
+  ],
+  "canary_before_ns": 11287932,
+  "canary_after_ns": 11470988,
+  "canary_drift_pct": 1.62,
+  "canary_ok": true,
+  "results": [
+    {
+      "key": "build-uniform-1M",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood-par-mt",
+          "dist": "uniform",
+          "rounds": 51,
+          "median_ns": 21497961,
+          "ci95_lo_ns": 21202511,
+          "ci95_hi_ns": 21995339,
+          "p95_ns": 22848549,
+          "p99_ns": 23286679,
+          "checksum": "11766124233192199649"
+        },
+        {
+          "lang": "blood-seq-1t",
+          "dist": "uniform",
+          "rounds": 51,
+          "median_ns": 37124227,
+          "ci95_lo_ns": 36700548,
+          "ci95_hi_ns": 37383730,
+          "p95_ns": 38797169,
+          "p99_ns": 41539082,
+          "checksum": "11766124233192199649"
+        },
+        {
+          "lang": "c-soa4-1t",
+          "dist": "uniform",
+          "rounds": 51,
+          "median_ns": 38761980,
+          "ci95_lo_ns": 38516615,
+          "ci95_hi_ns": 39154590,
+          "p95_ns": 44429462,
+          "p99_ns": 45271969,
+          "checksum": "11766124233192199649"
+        }
+      ]
+    },
+    {
+      "key": "build-line-1M",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood-par-mt",
+          "dist": "line",
+          "rounds": 51,
+          "median_ns": 33087572,
+          "ci95_lo_ns": 32084209,
+          "ci95_hi_ns": 33743766,
+          "p95_ns": 36264642,
+          "p99_ns": 36843889,
+          "checksum": "15491517026005858917"
+        },
+        {
+          "lang": "blood-seq-1t",
+          "dist": "line",
+          "rounds": 51,
+          "median_ns": 36413014,
+          "ci95_lo_ns": 36036830,
+          "ci95_hi_ns": 37056901,
+          "p95_ns": 38959046,
+          "p99_ns": 40796704,
+          "checksum": "15491517026005858917"
+        },
+        {
+          "lang": "c-soa4-1t",
+          "dist": "line",
+          "rounds": 51,
+          "median_ns": 38962593,
+          "ci95_lo_ns": 38560988,
+          "ci95_hi_ns": 39131534,
+          "p95_ns": 42241633,
+          "p99_ns": 45782427,
+          "checksum": "15491517026005858917"
+        }
+      ]
+    }
+  ]
+}

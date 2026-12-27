@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "blood-algos-ts-peers",
+      "dependencies": {
+        "flatbush": "4.9.0",
+      },
+    },
+  },
+  "packages": {
+    "flatbush": ["flatbush@4.9.0", "", {}, "sha512-rEnIhaT0LPOgg7RdrHWy6wE4D4bZuUwJ92lz0r3/eAgRzRBEyFftFUg+9CtTmnRVQ7Q3Ub93vUdNj8/9n9b5fA=="],
+  }
+}

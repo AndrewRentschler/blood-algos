@@ -1,0 +1,502 @@
+namespace verify_suite
+
+@derive(Show)
+priv struct EdtCase {
+    w: u64
+    h: u64
+    blocked: Vec<u8>
+    cost: Vec<f64>
+}
+
+priv fn gen_edt_case(mut t: std.Tape) -> EdtCase {
+    let w: u64 = t.uint_span(1u64, 14u64)
+    let h: u64 = t.uint_span(1u64, 14u64)
+    let n: u64 = w * h
+    let blocked: Vec<u8> = Vec.with_capacity<u8>(n)
+    let cost: Vec<f64> = Vec.with_capacity<f64>(n)
+    let density: u64 = t.uint_span(0u64, 10u64)
+    for _ in 0u64..n {
+        let b: u8 = if t.uint_span(0u64, 9u64) < density { 1u8 } else { 0u8 }
+        blocked.push(b)
+        let c: f64 = if t.pick(4u64) == 0u64 { std.f64.INFINITY } else { t.uint_span(0u64, 40u64).to_f64() * 0.25 }
+        cost.push(c)
+    }
+    EdtCase { w, h, blocked, cost }
+}
+
+priv fn edt_and_parabolic_ok(c: EdtCase) -> bool {
+    let bv: [u8] = c.blocked.view_of()
+    let got: Vec<f64> = grids.euclidean_distance_transform_sq(bv, c.w, c.h)
+    if got.len() != c.w * c.h { return false }
+    for y in 0u64..c.h {
+        for x in 0u64..c.w {
+            let best: f64 = std.f64.INFINITY
+            for by in 0u64..c.h {
+                for bx in 0u64..c.w {
+                    if bv[by * c.w + bx] != 0u8 {
+                        let dx: f64 = x.to_f64() - bx.to_f64()
+                        let dy: f64 = y.to_f64() - by.to_f64()
+                        let d2: f64 = dx * dx + dy * dy
+                        if d2 < best { best = d2 }
+                    }
+                }
+            }
+            let g: f64 = got[y * c.w + x]
+            if std.f64.is_finite(best) {
+                if g != best { return false }
+            } else if std.f64.is_finite(g) {
+                return false
+            }
+        }
+    }
+    let cv: [f64] = c.cost.view_of()
+    let pe: Vec<f64> = grids.parabolic_envelope_2d(cv, c.w, c.h)
+    if pe.len() != c.w * c.h { return false }
+    for y in 0u64..c.h {
+        for x in 0u64..c.w {
+            let best: f64 = std.f64.INFINITY
+            for py in 0u64..c.h {
+                for px in 0u64..c.w {
+                    let v: f64 = cv[py * c.w + px]
+                    if std.f64.is_finite(v) {
+                        let dx: f64 = x.to_f64() - px.to_f64()
+                        let dy: f64 = y.to_f64() - py.to_f64()
+                        let val: f64 = dx * dx + dy * dy + v
+                        if val < best { best = val }
+                    }
+                }
+            }
+            let g: f64 = pe[y * c.w + x]
+            if std.f64.is_finite(best) {
+                if std.f64.abs(g - best) > 1e-11 { return false }
+            } else if std.f64.is_finite(g) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+test "verify.compare: grid_edt & parabolic_envelope_2d vs brute force (200 trials)" {
+    verify.compare<EdtCase, bool>(
+        verify.TrialOptions { seed: 0x4e44_0001u64, trials: 200u64, name: "wave4_grid_edt" },
+        gen_edt_case,
+        edt_and_parabolic_ok,
+        |_| true,
+    )
+}
+
+@derive(Show)
+priv struct JpsCase {
+    w: u64
+    h: u64
+    blocked: Vec<u8>
+    sx: i64
+    sy: i64
+    gx: i64
+    gy: i64
+}
+
+priv fn gen_jps_case(mut t: std.Tape) -> JpsCase {
+    let w: u64 = t.uint_span(2u64, 18u64)
+    let h: u64 = t.uint_span(2u64, 18u64)
+    let n: u64 = w * h
+    let blocked: Vec<u8> = Vec.with_capacity<u8>(n)
+    let density: u64 = t.uint_span(0u64, 5u64)
+    for _ in 0u64..n {
+        blocked.push(if t.uint_span(0u64, 9u64) < density { 1u8 } else { 0u8 })
+    }
+    let sx: i64 = t.uint_span(0u64, w - 1u64).to_i64()
+    let sy: i64 = t.uint_span(0u64, h - 1u64).to_i64()
+    let gx: i64 = t.uint_span(0u64, w - 1u64).to_i64()
+    let gy: i64 = t.uint_span(0u64, h - 1u64).to_i64()
+    JpsCase { w, h, blocked, sx, sy, gx, gy }
+}
+
+priv fn goal_bounds_vs_astar_ok(c: JpsCase) -> bool {
+    let bv: [u8] = c.blocked.view_of()
+    let b4: Vec<i16> = search.bake_grid4_swar(c.w, c.h, bv) catch { search.SearchError { .. } => return false }
+    let a = search.GridAStar.new(c.w, c.h)
+    let out_gb: Vec<i32> = Vec.filled<i32>(c.w * c.h, -1i32)
+    let out_ref: Vec<i32> = Vec.filled<i32>(c.w * c.h, -1i32)
+    let ogv: [i32] = out_gb.view_of_mut()
+    let orv: [i32] = out_ref.view_of_mut()
+    let l_gb: u64 = a.find_4_goal_bounded(bv, b4.view_of(), c.sx.to_u64(), c.sy.to_u64(), c.gx.to_u64(), c.gy.to_u64(), mut ogv)
+    let l_ref: u64 = a.find_4_radix(bv, c.sx.to_u64(), c.sy.to_u64(), c.gx.to_u64(), c.gy.to_u64(), mut orv)
+    if l_gb != l_ref { return false }
+    if l_gb == 0u64 { return true }
+    let start: i32 = (c.sy.to_u64() * c.w + c.sx.to_u64()).to_i32()
+    let goal: i32 = (c.gy.to_u64() * c.w + c.gx.to_u64()).to_i32()
+    if ogv[0u64] != start || ogv[l_gb - 1u64] != goal { return false }
+    for i in 1u64..l_gb {
+        let p0: u64 = ogv[i - 1u64].to_u64()
+        let p1: u64 = ogv[i].to_u64()
+        if bv[p1] != 0u8 { return false }
+        let x0: i64 = (p0 % c.w).to_i64()
+        let y0: i64 = (p0 / c.w).to_i64()
+        let x1: i64 = (p1 % c.w).to_i64()
+        let y1: i64 = (p1 / c.w).to_i64()
+        let dx: i64 = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+        let dy: i64 = if y1 >= y0 { y1 - y0 } else { y0 - y1 }
+        if dx + dy != 1i64 { return false }
+    }
+    true
+}
+
+test "verify.compare: SWAR Goal Bounding 4-way vs GridAStar.find_4_radix (200 trials)" {
+    verify.compare<JpsCase, bool>(
+        verify.TrialOptions { seed: 0x4e44_0003u64, trials: 200u64, name: "wave4_goal_bounds_swar" },
+        gen_jps_case,
+        goal_bounds_vs_astar_ok,
+        |_| true,
+    )
+}
+
+@derive(Show)
+priv struct SmallGridCase {
+    w: u64
+    h: u64
+    blocked: Vec<u8>
+}
+
+priv fn gen_small_grid_case(mut t: std.Tape) -> SmallGridCase {
+    let w: u64 = t.uint_span(2u64, 9u64)
+    let h: u64 = t.uint_span(2u64, 9u64)
+    let n: u64 = w * h
+    let blocked: Vec<u8> = Vec.with_capacity<u8>(n)
+    let density: u64 = t.uint_span(0u64, 5u64)
+    for _ in 0u64..n {
+        blocked.push(if t.uint_span(0u64, 9u64) < density { 1u8 } else { 0u8 })
+    }
+    SmallGridCase { w, h, blocked }
+}
+
+/// Independent 8-way unit-step BFS oracle proving `bake_grid8_swar` never prunes any optimal path for any (source, target) pair.
+priv fn grid8_swar_soundness_ok(c: SmallGridCase) -> bool {
+    let bv: [u8] = c.blocked.view_of()
+    let b8: Vec<i16> = search.bake_grid8_swar(c.w, c.h, bv) catch { search.SearchError { .. } => return false }
+    let n: u64 = c.w * c.h
+    if b8.len() != n * 32u64 { return false }
+    let dxs: [i64; 8] = [1i64, 0i64, -1i64, 0i64, 1i64, -1i64, -1i64, 1i64]
+    let dys: [i64; 8] = [0i64, 1i64, 0i64, -1i64, 1i64, 1i64, -1i64, -1i64]
+    let wi: i64 = c.w.to_i64()
+    let hi: i64 = c.h.to_i64()
+    let dist: Vec<i32> = Vec.filled<i32>(n, -1i32)
+    let opt_mask: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let q: Vec<u64> = Vec.filled<u64>(n, 0u64)
+    for s in 0u64..n {
+        if bv[s] != 0u8 { continue }
+        for i in 0u64..n { dist[i] = -1i32; opt_mask[i] = 0u32 }
+        dist[s] = 0i32
+        let head: u64 = 0u64
+        let tail: u64 = 0u64
+        let sx: i64 = (s % c.w).to_i64()
+        let sy: i64 = (s / c.w).to_i64()
+        for d in 0u64..8u64 {
+            let nx: i64 = sx + dxs[d]
+            let ny: i64 = sy + dys[d]
+            if nx < 0i64 || ny < 0i64 || nx >= wi || ny >= hi { continue }
+            let nb: u64 = ny.to_u64() * c.w + nx.to_u64()
+            if bv[nb] != 0u8 { continue }
+            dist[nb] = 1i32
+            opt_mask[nb] = 1u32 << d.to_u32()
+            q[tail] = nb
+            tail += 1u64
+        }
+        while head < tail {
+            let u: u64 = q[head]
+            head += 1u64
+            let du: i32 = dist[u]
+            let mu: u32 = opt_mask[u]
+            let ux: i64 = (u % c.w).to_i64()
+            let uy: i64 = (u / c.w).to_i64()
+            for d in 0u64..8u64 {
+                let nx: i64 = ux + dxs[d]
+                let ny: i64 = uy + dys[d]
+                if nx < 0i64 || ny < 0i64 || nx >= wi || ny >= hi { continue }
+                let nb: u64 = ny.to_u64() * c.w + nx.to_u64()
+                if bv[nb] != 0u8 { continue }
+                if dist[nb] == -1i32 {
+                    dist[nb] = du + 1i32
+                    opt_mask[nb] = mu
+                    q[tail] = nb
+                    tail += 1u64
+                } else if dist[nb] == du + 1i32 {
+                    opt_mask[nb] = opt_mask[nb] | mu
+                }
+            }
+        }
+        for t in 0u64..n {
+            if t == s || dist[t] < 0i32 { continue }
+            let tx: i16 = (t % c.w).to_i16()
+            let ty: i16 = (t / c.w).to_i16()
+            let mt: u32 = opt_mask[t]
+            let covered: bool = false
+            for d in 0u64..8u64 {
+                if (mt & (1u32 << d.to_u32())) == 0u32 { continue }
+                let slot: u64 = (s * 8u64 + d) * 4u64
+                if tx >= b8[slot] && tx <= b8[slot + 1u64] && ty >= b8[slot + 2u64] && ty <= b8[slot + 3u64] {
+                    covered = true
+                    break
+                }
+            }
+            if !covered { return false }
+        }
+    }
+    true
+}
+
+test "verify.compare: bake_grid8_swar 8-way soundness vs independent BFS oracle (200 trials)" {
+    verify.compare<SmallGridCase, bool>(
+        verify.TrialOptions { seed: 0x4e44_0006u64, trials: 200u64, name: "grid8_swar_bfs_oracle" },
+        gen_small_grid_case,
+        grid8_swar_soundness_ok,
+        |_| true,
+    )
+}
+
+@derive(Show)
+priv struct HexSwarCase {
+    rad: i64
+    blocked: Vec<u8>
+}
+
+priv fn gen_hex_swar_case(mut t: std.Tape) -> HexSwarCase {
+    let rad: i64 = t.uint_span(1u64, 4u64).to_i64()
+    let span: u64 = (2i64 * rad + 1i64).to_u64()
+    let n: u64 = span * span
+    let blocked: Vec<u8> = Vec.with_capacity<u8>(n)
+    let density: u64 = t.uint_span(0u64, 5u64)
+    for _ in 0u64..n {
+        blocked.push(if t.uint_span(0u64, 9u64) < density { 1u8 } else { 0u8 })
+    }
+    HexSwarCase { rad, blocked }
+}
+
+priv fn in_hex_disc(q: i64, r: i64, rad: i64) -> bool {
+    let s: i64 = -q - r
+    let aq: i64 = if q < 0i64 { -q } else { q }
+    let ar: i64 = if r < 0i64 { -r } else { r }
+    let as_v: i64 = if s < 0i64 { -s } else { s }
+    aq <= rad && ar <= rad && as_v <= rad
+}
+
+/// Independent 6-way hex BFS oracle proving `bake_hex6_swar` never prunes any optimal hex path.
+priv fn hex6_swar_soundness_ok(c: HexSwarCase) -> bool {
+    let bv: [u8] = c.blocked.view_of()
+    let bh: Vec<i16> = search.bake_hex6_swar(c.rad, bv) catch { search.SearchError { .. } => return false }
+    let span: u64 = (2i64 * c.rad + 1i64).to_u64()
+    let n: u64 = span * span
+    if bh.len() != n * 24u64 { return false }
+    let dqs: [i64; 6] = [1i64, 1i64, 0i64, -1i64, -1i64, 0i64]
+    let drs: [i64; 6] = [0i64, -1i64, -1i64, 0i64, 1i64, 1i64]
+    let dist: Vec<i32> = Vec.filled<i32>(n, -1i32)
+    let opt_mask: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let qv: Vec<u64> = Vec.filled<u64>(n, 0u64)
+    for sr in -c.rad..(c.rad + 1i64) {
+        for sq in -c.rad..(c.rad + 1i64) {
+            if !in_hex_disc(sq, sr, c.rad) { continue }
+            let s: u64 = (sr + c.rad).to_u64() * span + (sq + c.rad).to_u64()
+            if bv[s] != 0u8 { continue }
+            for i in 0u64..n { dist[i] = -1i32; opt_mask[i] = 0u32 }
+            dist[s] = 0i32
+            let head: u64 = 0u64
+            let tail: u64 = 0u64
+            for d in 0u64..6u64 {
+                let nq: i64 = sq + dqs[d]
+                let nr: i64 = sr + drs[d]
+                if !in_hex_disc(nq, nr, c.rad) { continue }
+                let nb: u64 = (nr + c.rad).to_u64() * span + (nq + c.rad).to_u64()
+                if bv[nb] != 0u8 { continue }
+                dist[nb] = 1i32
+                opt_mask[nb] = 1u32 << d.to_u32()
+                qv[tail] = nb
+                tail += 1u64
+            }
+            while head < tail {
+                let u: u64 = qv[head]
+                head += 1u64
+                let du: i32 = dist[u]
+                let mu: u32 = opt_mask[u]
+                let uq: i64 = (u % span).to_i64() - c.rad
+                let ur: i64 = (u / span).to_i64() - c.rad
+                for d in 0u64..6u64 {
+                    let nq: i64 = uq + dqs[d]
+                    let nr: i64 = ur + drs[d]
+                    if !in_hex_disc(nq, nr, c.rad) { continue }
+                    let nb: u64 = (nr + c.rad).to_u64() * span + (nq + c.rad).to_u64()
+                    if bv[nb] != 0u8 { continue }
+                    if dist[nb] == -1i32 {
+                        dist[nb] = du + 1i32
+                        opt_mask[nb] = mu
+                        qv[tail] = nb
+                        tail += 1u64
+                    } else if dist[nb] == du + 1i32 {
+                        opt_mask[nb] = opt_mask[nb] | mu
+                    }
+                }
+            }
+            for tr in -c.rad..(c.rad + 1i64) {
+                for tq in -c.rad..(c.rad + 1i64) {
+                    if !in_hex_disc(tq, tr, c.rad) { continue }
+                    let t: u64 = (tr + c.rad).to_u64() * span + (tq + c.rad).to_u64()
+                    if t == s || dist[t] < 0i32 { continue }
+                    let mt: u32 = opt_mask[t]
+                    let covered: bool = false
+                    for d in 0u64..6u64 {
+                        if (mt & (1u32 << d.to_u32())) == 0u32 { continue }
+                        let slot: u64 = (s * 6u64 + d) * 4u64
+                        if tq.to_i16() >= bh[slot] && tq.to_i16() <= bh[slot + 1u64] && tr.to_i16() >= bh[slot + 2u64] && tr.to_i16() <= bh[slot + 3u64] {
+                            covered = true
+                            break
+                        }
+                    }
+                    if !covered { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+test "verify.compare: bake_hex6_swar 6-way soundness vs independent BFS oracle (200 trials)" {
+    verify.compare<HexSwarCase, bool>(
+        verify.TrialOptions { seed: 0x4e44_0007u64, trials: 200u64, name: "hex6_swar_bfs_oracle" },
+        gen_hex_swar_case,
+        hex6_swar_soundness_ok,
+        |_| true,
+    )
+}
+
+@derive(Show)
+priv struct LouvainCase {
+    n: u64
+    src: Vec<u32>
+    dst: Vec<u32>
+    wts: Vec<f64>
+}
+
+priv fn gen_louvain_case(mut t: std.Tape) -> LouvainCase {
+    let n: u64 = t.uint_span(2u64, 24u64)
+    let m: u64 = t.uint_span(0u64, 60u64)
+    let src: Vec<u32> = Vec.with_capacity<u32>(m)
+    let dst: Vec<u32> = Vec.with_capacity<u32>(m)
+    let wts: Vec<f64> = Vec.with_capacity<f64>(m)
+    for _ in 0u64..m {
+        src.push(t.uint_span(0u64, n - 1u64).to_u32())
+        dst.push(t.uint_span(0u64, n - 1u64).to_u32())
+        wts.push(t.uint_span(1u64, 20u64).to_f64() * 0.25)
+    }
+    LouvainCase { n, src, dst, wts }
+}
+
+/// Independent exact Newman-Girvan modularity directly from raw edge list (zero calls to `graph.compute_modularity`).
+priv fn ref_modularity_from_edges(n: u64, src: [u32], dst: [u32], wts: [f64], comm: [i32], resolution: f64) -> f64 {
+    let tot_deg: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let in_w: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let two_m: f64 = 0.0
+    for e in 0u64..src.len {
+        let u: u64 = src[e].to_u64()
+        let v: u64 = dst[e].to_u64()
+        if u >= n || v >= n { continue }
+        let w: f64 = wts[e]
+        let cu: u64 = comm[u].to_u64()
+        let cv: u64 = comm[v].to_u64()
+        if u == v {
+            tot_deg[cu] = tot_deg[cu] + 2.0 * w
+            in_w[cu] = in_w[cu] + 2.0 * w
+            two_m += 2.0 * w
+        } else {
+            tot_deg[cu] = tot_deg[cu] + w
+            tot_deg[cv] = tot_deg[cv] + w
+            two_m += 2.0 * w
+            if cu == cv {
+                in_w[cu] = in_w[cu] + 2.0 * w
+            }
+        }
+    }
+    if two_m <= 0.0 { return 0.0 }
+    let q: f64 = 0.0
+    for c in 0u64..n {
+        if tot_deg[c] > 0.0 {
+            let s: f64 = tot_deg[c] / two_m
+            q += in_w[c] / two_m - resolution * s * s
+        }
+    }
+    q
+}
+
+priv fn louvain_invariants_ok(c: LouvainCase) -> bool {
+    let g = graph.build_undirected_csr(c.n, c.src.view_of(), c.dst.view_of(), c.wts.view_of()) catch { graph.GraphError { .. } => return false }
+    let init_comm: Vec<i32> = Vec.with_capacity<i32>(c.n)
+    for i in 0u64..c.n { init_comm.push(i.to_i32()) }
+    let q0_ref: f64 = ref_modularity_from_edges(c.n, c.src.view_of(), c.dst.view_of(), c.wts.view_of(), init_comm.view_of(), 1.0)
+    let res = graph.louvain_communities(g, 1.0, 16u64, 1e-6)
+    if res.communities.len() != c.n || res.count == 0u64 || res.count > c.n { return false }
+    let seen: Vec<u8> = Vec.filled<u8>(res.count, 0u8)
+    for i in 0u64..c.n {
+        let cid: i32 = res.communities[i]
+        if cid < 0i32 || cid.to_u64() >= res.count { return false }
+        seen[cid.to_u64()] = 1u8
+    }
+    for cid in 0u64..res.count { if seen[cid] == 0u8 { return false } }
+    let q_ref: f64 = ref_modularity_from_edges(c.n, c.src.view_of(), c.dst.view_of(), c.wts.view_of(), res.communities.view_of(), 1.0)
+    if std.f64.abs(q_ref - res.modularity) > 1e-9 { return false }
+    res.modularity >= q0_ref - 1e-9
+}
+
+test "verify.compare: Louvain modularity & compact partition invariants (200 trials)" {
+    verify.compare<LouvainCase, bool>(
+        verify.TrialOptions { seed: 0x4e44_0004u64, trials: 200u64, name: "wave4_louvain" },
+        gen_louvain_case,
+        louvain_invariants_ok,
+        |_| true,
+    )
+}
+
+@derive(Show)
+priv struct DelaunayCase {
+    coords: Vec<f64>
+}
+
+priv fn gen_delaunay_case(mut t: std.Tape) -> DelaunayCase {
+    let n: u64 = t.uint_span(3u64, 28u64)
+    let mode: u64 = t.pick(4u64)
+    let coords: Vec<f64> = Vec.with_capacity<f64>(n * 2u64)
+    for i in 0u64..n {
+        if mode == 0u64 {
+            // General integer grid (lots of cocircular squares + duplicates)
+            coords.push(t.int_span(-10i64, 10i64).to_f64())
+            coords.push(t.int_span(-10i64, 10i64).to_f64())
+        } else if mode == 1u64 {
+            // UTM 1e7 offset
+            coords.push(1e7 + t.int_span(-50i64, 50i64).to_f64() * 0.1)
+            coords.push(1e7 + t.int_span(-50i64, 50i64).to_f64() * 0.1)
+        } else if mode == 2u64 {
+            // Collinear points (must return empty cleanly without trapping)
+            let v: f64 = i.to_f64() * 2.0
+            coords.push(v)
+            coords.push(v * 0.5 + 1.0)
+        } else {
+            // General spread
+            coords.push(t.int_span(-1000i64, 1000i64).to_f64() * 0.25)
+            coords.push(t.int_span(-1000i64, 1000i64).to_f64() * 0.25)
+        }
+    }
+    DelaunayCase { coords }
+}
+
+priv fn delaunay_empty_circle_ok(c: DelaunayCase) -> bool {
+    let cv: [f64] = c.coords.view_of()
+    let res = geo.delaunay_triangulate(cv)
+    geo.verify_delaunay_mesh(cv, res)
+}
+
+test "verify.compare: Delaunay empty-circle, CCW, halfedge symmetry, collinear/UTM (200 trials)" {
+    verify.compare<DelaunayCase, bool>(
+        verify.TrialOptions { seed: 0x4e44_0005u64, trials: 200u64, name: "wave4_delaunay" },
+        gen_delaunay_case,
+        delaunay_empty_circle_ok,
+        |_| true,
+    )
+}

@@ -1,0 +1,281 @@
+namespace search
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn zero_alloc_astar_check(mut a: GridAStar, blocked: [u8], mut out: [i32]) -> u64 {
+    a.find_4_radix(blocked, 0u64, 0u64, 31u64, 31u64, mut out)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn zero_alloc_flow_check(mut f: HexFlowField, goals: [i64], blocked: [u8]) -> u64 fails { SearchError } {
+    f.compute_bfs(goals, blocked)?
+}
+
+test "RadixHeap enforces monotonicity, handles u32::MAX, and pops sorted" {
+    let h = RadixHeap.new(16u64)
+    assert h.peek_min_key() == -1i64
+    h.push(10i32, 0u32)?
+    h.push(20i32, 0xffff_ffffu32)?
+    h.push(30i32, 5u32)?
+    h.push(40i32, 5u32)?
+    h.push(50i32, 1024u32)?
+    assert h.peek_min_key() == 0i64 && h.size() == 5u64
+    assert h.pop_value() == 10i32 && h.last_min() == 0u32
+    assert (try h.push(99i32, 0u32)) is Result.Ok(_)
+    let v1: i32 = h.pop_value()
+    assert v1 == 99i32 && h.last_min() == 0u32
+    assert h.peek_min_key() == 5i64 && h.size() == 4u64
+    let v2: i32 = h.pop_value()
+    let v3: i32 = h.pop_value()
+    assert (v2 == 30i32 || v2 == 40i32) && (v3 == 30i32 || v3 == 40i32) && v2 != v3 && h.last_min() == 5u32
+    assert (try h.push(77i32, 2u32)) is Result.Err(_)
+    assert h.peek_min_key() == 1024i64
+    assert h.pop_value() == 50i32 && h.last_min() == 1024u32
+    assert h.peek_min_key() == 0xffff_ffffi64
+    assert h.pop_value() == 20i32 && h.last_min() == 0xffff_ffffu32
+    assert h.size() == 0u64 && h.peek_min_key() == -1i64 && h.pop_value() == -1i32
+}
+
+test "GridAStar RadixHeap and 4-ary NumericMinHeap agree on mazes and stay zero-alloc" {
+    let blocked: Vec<u8> = Vec.filled<u8>(32u64 * 32u64, 0u8)
+    for y in 0u64..28u64 { blocked[y * 32u64 + 10u64] = 1u8 }
+    for y in 4u64..32u64 { blocked[y * 32u64 + 20u64] = 1u8 }
+    let a = GridAStar.new(32u64, 32u64)
+    let out_r: Vec<i32> = Vec.filled<i32>(1024u64, 0i32)
+    let out_h: Vec<i32> = Vec.filled<i32>(1024u64, 0i32)
+    let bv: [u8] = blocked.view_of()
+    let orv: [i32] = out_r.view_of_mut()
+    let ohv: [i32] = out_h.view_of_mut()
+    let lr: u64 = a.find_4_radix(bv, 0u64, 0u64, 31u64, 31u64, mut orv)
+    let lh: u64 = a.find_4_heap(bv, 0u64, 0u64, 31u64, 31u64, mut ohv)
+    assert lr > 0u64 && lr == lh
+    assert orv[0u64] == 0i32 && orv[lr - 1u64] == (31u64 * 32u64 + 31u64).to_i32()
+    // Warmup then strict zero-alloc gate
+    let lz: u64 = zero_alloc_astar_check(mut a, bv, mut orv)
+    assert lz == lr
+    let cost8: u32 = a.find_8_octile(bv, 0u64, 0u64, 31u64, 31u64, mut orv)
+    assert cost8 > 31u32 * 10u32 && cost8 < 0xffff_ffffu32
+    assert orv[0u64] == 0i32
+    let found_goal: bool = false
+    for idx in 0u64..1024u64 {
+        if orv[idx] == (31u64 * 32u64 + 31u64).to_i32() { found_goal = true; break }
+    }
+    assert found_goal
+    let short_blocked: Vec<u8> = Vec.filled<u8>(4u64, 0u8)
+    let tiny_out: Vec<i32> = Vec.filled<i32>(1u64, 0i32)
+    assert a.find_4_radix(short_blocked.view_of(), 0u64, 0u64, 1u64, 1u64, mut orv) == 0u64
+    assert a.find_4_heap(short_blocked.view_of(), 0u64, 0u64, 1u64, 1u64, mut orv) == 0u64
+    assert a.find_8_octile(short_blocked.view_of(), 0u64, 0u64, 1u64, 1u64, mut orv) == 0xffff_ffffu32
+    let empty_out: Vec<i32> = Vec.new<i32>()
+    assert a.find_8_octile(bv, 0u64, 0u64, 31u64, 31u64, mut tiny_out.view_of_mut()) == 0xffff_ffffu32
+    assert a.find_8_octile(bv, 0u64, 0u64, 0u64, 0u64, mut empty_out.view_of_mut()) == 0xffff_ffffu32
+    assert a.find_8_octile(bv, 0u64, 0u64, 0u64, 0u64, mut tiny_out.view_of_mut()) == 0u32 && tiny_out[0u64] == 0i32
+}
+
+test "HexFlowField BFS and weighted RadixHeap Dijkstra match exact distances and stay zero-alloc" {
+    assert (try HexFlowField.new(-1i64)) is Result.Err(_)
+    assert (try HexFlowField.new(16_384i64)) is Result.Err(_)
+    let f = HexFlowField.new(8i64)?
+    assert f.distance_at(0i64, 0i64) == -1i64
+    let blocked: Vec<u8> = Vec.filled<u8>(f.cell_count, 0u8)
+    let costs: Vec<u32> = Vec.filled<u32>(f.cell_count, 2u32)
+    let goals: Vec<i64> = [0i64, 0i64]
+    let bv: [u8] = blocked.view_of()
+    let gv: [i64] = goals.view_of()
+    let short_b: Vec<u8> = Vec.filled<u8>(1u64, 0u8)
+    assert (try f.compute_bfs(gv, short_b.view_of())) is Result.Err(_)
+    let reached: u64 = f.compute_bfs(gv, bv)?
+    // Disc of radius r has 1 + 3*r*(r+1) cells = 1 + 3*8*9 = 217
+    assert reached == 217u64
+    assert f.distance_at(0i64, 0i64) == 0i64
+    assert f.distance_at(3i64, -1i64) == 3i64
+    assert f.distance_at(8i64, -8i64) == 8i64
+    let (dx, dy) = f.sample_direction_pointy(4i64, 0i64)
+    assert dx < -0.9 && std.f64.abs(dy) < 0.2
+    let zr: u64 = zero_alloc_flow_check(mut f, gv, bv)?
+    assert zr == 217u64
+    let settled: u64 = f.compute_weighted(gv, costs.view_of())?
+    assert settled == 217u64 && f.distance_at(3i64, -1i64) == 6i64
+
+    // Regression: edge weight > 2^31 - 1 must not wrap negative
+    let f1 = HexFlowField.new(1i64)?
+    let big_costs: Vec<u32> = Vec.filled<u32>(f1.cell_count, 0x9000_0000u32)
+    let s1: u64 = f1.compute_weighted(gv, big_costs.view_of())?
+    assert s1 == 7u64 && f1.distance_at(1i64, 0i64) == 0x9000_0000i64
+}
+
+priv fn mut_check_hex_u32_no_wrap(extra: u64, mut_mode: u8) -> bool {
+    let f = HexFlowField.new(2i64) catch { SearchError { .. } => return false }
+    let short_step: u32 = 0x6fff_f000u32 + extra.to_u32()
+    let long_step: u32 = 0x8fff_f000u32 + extra.to_u32()
+    let costs: Vec<u32> = Vec.filled<u32>(f.cell_count, 0u32)
+    costs[f.cell_index(0i64, 0i64)] = 1u32
+    costs[f.cell_index(0i64, 1i64)] = short_step
+    costs[f.cell_index(1i64, 1i64)] = 1u32
+    costs[f.cell_index(1i64, -1i64)] = long_step
+    costs[f.cell_index(2i64, -1i64)] = 1u32
+    costs[f.cell_index(2i64, 0i64)] = 1u32
+    let goals: Vec<i64> = [0i64, 0i64]
+    let _s: u64 = compute_weighted_m(mut f, goals.view_of(), costs.view_of(), mut_mode) catch { SearchError { .. } => return false }
+    f.distance_at(2i64, 0i64) == (short_step + 2u32).to_i64()
+}
+
+test "package-private real mutation gate: HexFlowField u32 distance wrap killed" {
+    assert mut_check_hex_u32_no_wrap(10u64, 0u8)
+    let m = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 17u64, trials: 20u64, name: "mut_hex_i32_wrap" },
+        |mut t| t.uint_span(0u64, 1000u64),
+        |e| mut_check_hex_u32_no_wrap(e, 1u8),
+        |e| mut_check_hex_u32_no_wrap(e, 0u8),
+    )
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("hex_flow_i32_distance_wrap", m, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+    ]
+    assert verify.all_break(checks) is Result.Ok(_)
+}
+
+@derive(Copy, Eq, Hash)
+priv struct RhState {
+    last_min: u8
+    n: u8
+    k0: u8
+    k1: u8
+    k2: u8
+}
+
+@derive(Copy, Eq, Hash)
+priv enum RhAct {
+    Push(u8),
+    Pop,
+    Clear,
+}
+
+@derive(Copy)
+priv struct RhSpec {}
+
+priv fn rh_state_from_sorted(last_min: u8, xs: [u32]) -> RhState {
+    let n: u64 = xs.len
+    RhState {
+        last_min,
+        n: n.to_u8(),
+        k0: if n > 0u64 { xs[0u64].to_u8() } else { 0u8 },
+        k1: if n > 1u64 { xs[1u64].to_u8() } else { 0u8 },
+        k2: if n > 2u64 { xs[2u64].to_u8() } else { 0u8 },
+    }
+}
+
+priv fn rh_state_to_vec(s: RhState) -> Vec<u32> {
+    let v: Vec<u32> = Vec.with_capacity<u32>(s.n.to_u64())
+    if s.n > 0u8 { v.push(s.k0.to_u32()) }
+    if s.n > 1u8 { v.push(s.k1.to_u32()) }
+    if s.n > 2u8 { v.push(s.k2.to_u32()) }
+    v
+}
+
+impl verify.Model<RhState, RhAct> for RhSpec {
+    fn init(_m: Self, mut out: Vec<RhState>) {
+        out.push(RhState { last_min: 0u8, n: 0u8, k0: 0u8, k1: 0u8, k2: 0u8 })
+    }
+    fn actions(_m: Self, _s: RhState, mut out: Vec<RhAct>) {
+        // Emit all actions unconditionally so `conform` exercises `verify.Refused` on every illegal `k < last_min`, full push, and empty pop.
+        out.push(.Push(0u8))
+        out.push(.Push(1u8))
+        out.push(.Push(2u8))
+        out.push(.Push(3u8))
+        out.push(.Pop)
+        out.push(.Clear)
+    }
+    fn step(_m: Self, s: RhState, a: RhAct) -> Option<RhState> {
+        match a {
+            .Push(k) => {
+                if s.n >= 3u8 || k < s.last_min { return .None }
+                let v: Vec<u32> = rh_state_to_vec(s)
+                v.push(k.to_u32())
+                v.sort()
+                .Some(rh_state_from_sorted(s.last_min, v.view_of()))
+            }
+            .Pop => {
+                if s.n == 0u8 { return .None }
+                let v: Vec<u32> = rh_state_to_vec(s)
+                let popped: u8 = v[0u64].to_u8()
+                let rem: Vec<u32> = Vec.with_capacity<u32>(v.len() - 1u64)
+                for i in 1u64..v.len() { rem.push(v[i]) }
+                .Some(rh_state_from_sorted(popped, rem.view_of()))
+            }
+            .Clear => .Some(RhState { last_min: 0u8, n: 0u8, k0: 0u8, k1: 0u8, k2: 0u8 }),
+        }
+    }
+    fn check(_m: Self, s: RhState, mut broken: Vec<verify.FailureId>) {
+        if s.n > 0u8 && s.k0 < s.last_min {
+            broken.push(verify.FailureId.invariant("radix_heap_monotone", .Custom("below_last_min")))
+        }
+    }
+}
+
+impl verify.Named<RhAct> for RhSpec {
+    fn action_name(_m: Self, a: RhAct) -> str {
+        match a {
+            .Push(_) => "push"
+            .Pop => "pop"
+            .Clear => "clear"
+        }
+    }
+}
+
+priv struct RhSut {
+    h: RadixHeap
+}
+
+impl verify.Sut<RhState, RhAct> for RhSut {
+    fn reset(mut sut: Self) { sut.h.clear() }
+    fn apply(mut sut: Self, a: RhAct) fails { verify.Refused } {
+        match a {
+            .Push(k) => {
+                if sut.h.size() >= 3u64 { fail verify.Refused {} }
+                sut.h.push(k.to_i32(), k.to_u32()) catch { MonotonicityError { .. } => fail verify.Refused {} }
+            }
+            .Pop => {
+                if sut.h.size() == 0u64 { fail verify.Refused {} }
+                let v: i32 = sut.h.pop_value()
+                if v != sut.h.last_min().to_i32() { fail verify.Refused {} }
+            }
+            .Clear => sut.h.clear(),
+        }
+    }
+    fn observe(sut: Self) -> RhState {
+        let sorted: Vec<u32> = radix_heap_sorted_keys(sut.h)
+        rh_state_from_sorted(sut.h.last_min().to_u8(), sorted.view_of())
+    }
+}
+
+test "verify.Spec.conform exhaustively proves RadixHeap monotonicity, pops, clears, and illegal-push refusal" {
+    let sp = verify.spec<RhSpec, RhState, RhAct>(RhSpec {})
+    let space = sp.explore(.{ name: "radix_heap_monotone" })
+    let sut = RhSut { h: RadixHeap.new(16u64) }
+    sp.conform(space, mut sut, .{ name: "radix_heap_monotone" })
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn zero_alloc_search_kernels(mut astar: GridAStar, blk: [u8], mut out: [i32], mut hex: HexFlowField, goals: [i64], hex_blk: [u8], hex_costs: [u32]) -> u64 fails { SearchError } {
+    let p1: u64 = astar.find_4_radix(blk, 0u64, 0u64, 31u64, 31u64, mut out)
+    let p2: u64 = astar.find_4_heap(blk, 0u64, 0u64, 31u64, 31u64, mut out)
+    let b1: u64 = hex.compute_bfs(goals, hex_blk)?
+    let w1: u64 = hex.compute_weighted(goals, hex_costs)?
+    p1 + p2 + b1 + w1
+}
+
+test "compiler-enforced @budget(max_heap_allocs: 0, max_buffer_copies: 0) on warmed GridAStar and HexFlowField" {
+    let astar = GridAStar.new(32u64, 32u64)
+    let blk: Vec<u8> = Vec.filled<u8>(1024u64, 0u8)
+    for y in 0u64..28u64 { blk[y * 32u64 + 16u64] = 1u8 }
+    let out: Vec<i32> = Vec.filled<i32>(1024u64, -1i32)
+    let hex = HexFlowField.new(12i64)?
+    let goals: Vec<i64> = [0i64, 0i64]
+    let hex_blk: Vec<u8> = Vec.filled<u8>(hex.cell_count, 0u8)
+    let hex_costs: Vec<u32> = Vec.filled<u32>(hex.cell_count, 3u32)
+    // Warm up internal priority queues once
+    let _: u64 = astar.find_4_radix(blk.view_of(), 0u64, 0u64, 31u64, 31u64, mut out.view_of_mut())
+    let _: u64 = astar.find_4_heap(blk.view_of(), 0u64, 0u64, 31u64, 31u64, mut out.view_of_mut())
+    let _: u64 = hex.compute_weighted(goals.view_of(), hex_costs.view_of())?
+    let sum: u64 = zero_alloc_search_kernels(mut astar, blk.view_of(), mut out.view_of_mut(), mut hex, goals.view_of(), hex_blk.view_of(), hex_costs.view_of())?
+    assert sum > 100u64
+}

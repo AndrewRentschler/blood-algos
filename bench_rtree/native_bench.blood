@@ -1,0 +1,48 @@
+namespace bench_rtree
+
+pub fn bench_rtree_knn1_uniform_100k(mut b: std.perf.Bencher) -> u64 {
+    let boxes: Vec<f64> = spatial.make_boxes_f64(100_000u64, .Uniform, spatial.DATA_SEED)
+    let bv: [f64] = boxes.view_of()
+    let tree = spatial.FlatRTree.build_from_flat(bv, 100_000u64, spatial.DEFAULT_NODE_SIZE) catch { spatial.InvalidBox { .. } => return 0u64 }
+    let probes: Vec<f64> = spatial.make_queries_f64(bv, 256u64, spatial.QUERY_SEED)
+    let pv: [f64] = probes.view_of()
+    let out: Vec<i32> = Vec.filled<i32>(1u64, 0i32)
+    let out_v: [i32] = out.view_of_mut()
+    let acc: u64 = 0u64
+    while b.step() {
+        for qi in 0u64..256u64 {
+            let c: u64 = tree.neighbors_into(pv[qi * 2u64], pv[qi * 2u64 + 1u64], std.f64.INFINITY, mut out_v)
+            if c > 0u64 { acc = core.fnv_mix(acc, out_v[0u64].to_u64()) }
+        }
+    }
+    acc
+}
+
+pub fn bench_rtree_knn100_line_100k(mut b: std.perf.Bencher) -> u64 {
+    let boxes: Vec<f64> = spatial.make_boxes_f64(100_000u64, .Line, spatial.DATA_SEED)
+    let bv: [f64] = boxes.view_of()
+    let tree = spatial.FlatRTree.build_from_flat(bv, 100_000u64, spatial.DEFAULT_NODE_SIZE) catch { spatial.InvalidBox { .. } => return 0u64 }
+    let probes: Vec<f64> = spatial.make_queries_f64(bv, 256u64, spatial.QUERY_SEED)
+    let pv: [f64] = probes.view_of()
+    let out: Vec<i32> = Vec.filled<i32>(100u64, 0i32)
+    let out_v: [i32] = out.view_of_mut()
+    let acc: u64 = 0u64
+    while b.step() {
+        for qi in 0u64..256u64 {
+            let c: u64 = tree.neighbors_into(pv[qi * 2u64], pv[qi * 2u64 + 1u64], std.f64.INFINITY, mut out_v)
+            if c > 0u64 { acc = core.fnv_mix(acc, out_v[c - 1u64].to_u64()) }
+        }
+    }
+    acc
+}
+
+pub fn bench_rtree_build_uniform_100k(mut b: std.perf.Bencher) -> u64 {
+    let boxes: Vec<f64> = spatial.make_boxes_f64(100_000u64, .Uniform, spatial.DATA_SEED)
+    let bv: [f64] = boxes.view_of()
+    let acc: u64 = 0u64
+    while b.step() {
+        let tree = spatial.FlatRTree.build_from_flat(bv, 100_000u64, spatial.DEFAULT_NODE_SIZE) catch { spatial.InvalidBox { .. } => return 0u64 }
+        acc = core.fnv_mix(acc, tree.indices_view()[50_000u64].to_u64())
+    }
+    acc
+}

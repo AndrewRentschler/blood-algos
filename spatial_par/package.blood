@@ -1,0 +1,9 @@
+Package {
+    name: "spatial_par"
+    caps: [.Scheduler]
+    test_caps: [.Scheduler, .Clock, .Stdio]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "spatial" }
+    ]
+}

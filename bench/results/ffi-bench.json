@@ -1,0 +1,139 @@
+{
+  "tag": "ffi-m2max",
+  "captured_at": "2026-12-27T13:51:22.787Z",
+  "host": "darwin-arm64",
+  "rounds": 51,
+  "dylib_bytes": 234773,
+  "micro_noop_slice_ns_per_call": 34.78,
+  "canary_before_ns": 3502916,
+  "canary_after_ns": 3393083,
+  "canary_drift_pct": -3.14,
+  "canary_ok": true,
+  "trap_isolation": {
+    "assert_trap_code": 9,
+    "assert_trap_msg": "trap: assertion_failed in ffi_spike:ffi_spike.ba_trap_on_zero at ffi_spike/exports.blood:10",
+    "null_slice_trap_code": 9,
+    "empty_count_zero_status": 1,
+    "invalid_box_status": 0,
+    "recovered": true
+  },
+  "parity": "9/9 EXACT vs pinned native golden checksums + brute-force searchCounts (incl. zero-copy prebuilt SoA kNN, count=0 status & u64 overflow guards)",
+  "load_before": [
+    2.90771484375,
+    3.17822265625,
+    3.50927734375
+  ],
+  "load_after": [
+    2.87890625,
+    3.1533203125,
+    3.494140625
+  ],
+  "abi_caveats": [
+    "@export functions cannot be generic, cannot declare fails, and cannot return [T]/Vec<T>/buf<T> (caller owns TypedArray output buffers).",
+    "mut slice parameters trap pairwise overlap on entry; (NULL, n>0) traps cleanly instead of crashing Bun.",
+    "blood_cdylib_last_trap() returns 1 on trap and clears to 0 on next normal return.",
+    "Foreign Bun threads call blood_thread_enter()/blood_thread_leave(); macOS _tlv_atexit tears down arenas automatically.",
+    "All build/query exports require out_status[0] (1=ok, 0=invalid input/overflow/short buffer) so valid count=0 results are unambiguous.",
+    "Zero-copy prebuilt query reuse (ba_rtree_build_soa + ba_rtree_knn_soa) avoids global state and std.Unsafe by storing SoA columns in caller-owned JS TypedArrays; O(total_nodes) SoA validation amortizes over batches of queries.",
+    "knn2048-line-1M-k100-qonly compares batched zero-alloc Blood SoA FFI (1 call for 2,048 queries into a preallocated Int32Array) against 2,048 calls to Flatbush's per-query allocating neighbors() JS API."
+  ],
+  "results": [
+    {
+      "name": "build-uniform-1M",
+      "rows": [
+        {
+          "lang": "blood-ffi",
+          "rounds": 51,
+          "median_ns": 23234000,
+          "ci95_lo_ns": 23052458,
+          "ci95_hi_ns": 23510917,
+          "p95_ns": 24504666,
+          "p99_ns": 25424166
+        },
+        {
+          "lang": "flatbush",
+          "rounds": 51,
+          "median_ns": 35060167,
+          "ci95_lo_ns": 34659958,
+          "ci95_hi_ns": 35877083,
+          "p95_ns": 40157166,
+          "p99_ns": 43010291
+        }
+      ]
+    },
+    {
+      "name": "knn2048-line-1M-k100-qonly",
+      "rows": [
+        {
+          "lang": "blood-ffi-soa-batched-qonly",
+          "rounds": 51,
+          "median_ns": 33405458,
+          "ci95_lo_ns": 33058000,
+          "ci95_hi_ns": 33573875,
+          "p95_ns": 34800667,
+          "p99_ns": 42498958
+        },
+        {
+          "lang": "flatbush-qonly-alloc",
+          "rounds": 51,
+          "median_ns": 49498791,
+          "ci95_lo_ns": 49110916,
+          "ci95_hi_ns": 49846084,
+          "p95_ns": 51214709,
+          "p99_ns": 51806500
+        }
+      ]
+    },
+    {
+      "name": "build+knn2048-line-1M-k100",
+      "rows": [
+        {
+          "lang": "blood-ffi-build+knn-batched",
+          "rounds": 51,
+          "median_ns": 55527458,
+          "ci95_lo_ns": 55309541,
+          "ci95_hi_ns": 55815541,
+          "p95_ns": 59182667,
+          "p99_ns": 60659375
+        },
+        {
+          "lang": "flatbush-build+knn-alloc",
+          "rounds": 51,
+          "median_ns": 83976958,
+          "ci95_lo_ns": 83684625,
+          "ci95_hi_ns": 84325583,
+          "p95_ns": 88431000,
+          "p99_ns": 89213500
+        }
+      ]
+    },
+    {
+      "name": "hex-bfs-r128",
+      "rows": [
+        {
+          "lang": "blood-ffi",
+          "rounds": 51,
+          "median_ns": 387958,
+          "ci95_lo_ns": 381125,
+          "ci95_hi_ns": 393875,
+          "p95_ns": 421125,
+          "p99_ns": 429000
+        }
+      ]
+    },
+    {
+      "name": "hex-weighted-r128",
+      "rows": [
+        {
+          "lang": "blood-ffi",
+          "rounds": 51,
+          "median_ns": 1399750,
+          "ci95_lo_ns": 1388167,
+          "ci95_hi_ns": 1406792,
+          "p95_ns": 1473625,
+          "p99_ns": 1486000
+        }
+      ]
+    }
+  ]
+}

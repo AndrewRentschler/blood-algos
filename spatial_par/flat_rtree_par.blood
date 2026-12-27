@@ -1,0 +1,312 @@
+namespace spatial_par
+
+priv const NUM_CHUNKS: u64 = 16u64
+priv const NUM_BUCKETS: u64 = 16u64
+
+@derive(Copy)
+priv struct ChunkBBox {
+    ok: bool
+    min_x: f64
+    min_y: f64
+    max_x: f64
+    max_y: f64
+}
+
+priv struct ChunkBins {
+    bins: Vec<Vec<u64>>
+}
+
+priv struct BucketLeaves {
+    bx0: Vec<f64>
+    by0: Vec<f64>
+    bx1: Vec<f64>
+    by1: Vec<f64>
+    indices: Vec<i32>
+}
+
+/// Parallel 32-bit Hilbert key generation over flat `[x0, y0, x1, y1, ...]` boxes (`caps: [.Scheduler]`, zero unsafe).
+@overflow(wrap)
+pub fn build_hilbert_keys_par(coords: [f64], count: u64, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<u32>
+    needs { std.tasks.Tasks }
+    requires count <= 0x3fff_ffffu64 && coords.len >= count * 4u64
+{
+    let raw_sx: f64 = max_x - min_x
+    let raw_sy: f64 = max_y - min_y
+    let half_x: bool = !std.f64.is_finite(raw_sx)
+    let half_y: bool = !std.f64.is_finite(raw_sy)
+    let span_x: f64 = if half_x { max_x * 0.5 - min_x * 0.5 } else { raw_sx }
+    let span_y: f64 = if half_y { max_y * 0.5 - min_y * 0.5 } else { raw_sy }
+    let inv_w: f64 = if span_x > 0.0 && std.f64.is_finite(span_x) { 65535.0 / span_x } else { 0.0 }
+    let inv_h: f64 = if span_y > 0.0 && std.f64.is_finite(span_y) { 65535.0 / span_y } else { 0.0 }
+    let min_xh: f64 = min_x * 0.5
+    let min_yh: f64 = min_y * 0.5
+    let keys: Vec<u32> = Vec.filled<u32>(count, 0u32)
+    let chunk_len: u64 = 16_384u64
+    let kv: [u32] = keys.slice_mut(0u64, count)
+    if count < chunk_len {
+        for i in 0u64..count {
+            let p: u64 = i * 4u64
+            let cx: f64 = coords[p] * 0.5 + coords[p + 2u64] * 0.5
+            let cy: f64 = coords[p + 1u64] * 0.5 + coords[p + 3u64] * 0.5
+            let dx_f: f64 = if half_x { cx * 0.5 - min_xh } else { cx - min_x }
+            let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
+            kv[i] = core.hilbert_xy32(spatial.quantize_hilbert32_axis(dx_f, inv_w), spatial.quantize_hilbert32_axis(dy_f, inv_h))
+        }
+        return keys
+    }
+    std.tasks.par_for_chunks_mut<u32>(mut kv, chunk_len) { ci, mut chunk =>
+        let base: u64 = ci * chunk_len
+        for j in 0u64..chunk.len() {
+            let p: u64 = (base + j) * 4u64
+            let cx: f64 = coords[p] * 0.5 + coords[p + 2u64] * 0.5
+            let cy: f64 = coords[p + 1u64] * 0.5 + coords[p + 3u64] * 0.5
+            let dx_f: f64 = if half_x { cx * 0.5 - min_xh } else { cx - min_x }
+            let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
+            chunk[j] = core.hilbert_xy32(spatial.quantize_hilbert32_axis(dx_f, inv_w), spatial.quantize_hilbert32_axis(dy_f, inv_h))
+        }
+    }
+    keys
+}
+
+/// Stage 2 (shared): fuse parallel 32-bit Hilbert encoding with L2-resident 16-way MSB binning per chunk.
+/// Preserves global index order across chunks so subsequent per-bucket LSD radix sort is bit-exact with sequential sort.
+@overflow(wrap)
+priv fn parallel_hilbert_bin16(coords: [f64], count: u64, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<ChunkBins>
+    needs { std.tasks.Tasks }
+    requires coords.len >= count * 4u64
+{
+    let raw_sx: f64 = max_x - min_x
+    let raw_sy: f64 = max_y - min_y
+    let half_x: bool = !std.f64.is_finite(raw_sx)
+    let half_y: bool = !std.f64.is_finite(raw_sy)
+    let span_x: f64 = if half_x { max_x * 0.5 - min_x * 0.5 } else { raw_sx }
+    let span_y: f64 = if half_y { max_y * 0.5 - min_y * 0.5 } else { raw_sy }
+    let inv_w: f64 = if span_x > 0.0 && std.f64.is_finite(span_x) { 65535.0 / span_x } else { 0.0 }
+    let inv_h: f64 = if span_y > 0.0 && std.f64.is_finite(span_y) { 65535.0 / span_y } else { 0.0 }
+    let min_xh: f64 = min_x * 0.5
+    let min_yh: f64 = min_y * 0.5
+    let chunk_size: u64 = (count + NUM_CHUNKS - 1u64) / NUM_CHUNKS
+    let est_bin: u64 = (chunk_size / NUM_BUCKETS) + 64u64
+    let cids: Vec<u64> = Vec.with_capacity<u64>(NUM_CHUNKS)
+    for ci in 0u64..NUM_CHUNKS { cids.push(ci) }
+    std.tasks.par_map<u64, ChunkBins>(cids.view_of()) { ci =>
+        let lo: u64 = ci * chunk_size
+        let raw_hi: u64 = lo + chunk_size
+        let hi: u64 = if raw_hi < count { raw_hi } else { count }
+        let bins: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(NUM_BUCKETS)
+        for _ in 0u64..NUM_BUCKETS { bins.push(Vec.with_capacity<u64>(est_bin)) }
+        if lo < hi {
+            let cs: [f64] = coords[0u64..(hi * 4u64)]
+            for i in lo..hi {
+                let p: u64 = i * 4u64
+                let cx: f64 = cs[p] * 0.5 + cs[p + 2u64] * 0.5
+                let cy: f64 = cs[p + 1u64] * 0.5 + cs[p + 3u64] * 0.5
+                let dx_f: f64 = if half_x { cx * 0.5 - min_xh } else { cx - min_x }
+                let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
+                let k: u64 = core.hilbert_xy32(spatial.quantize_hilbert32_axis(dx_f, inv_w), spatial.quantize_hilbert32_axis(dy_f, inv_h)).to_u64()
+                bins[k >> 28u64].push((k << 32u64) | i)
+            }
+        }
+        ChunkBins { bins }
+    }
+}
+
+/// Single-bucket stable 28-bit LSD radix sort (10 + 9 + 9 bits) over packed `(key << 32) | id` entries from `chunks`.
+@overflow(wrap)
+priv fn sort_bucket_packed(chunks: [ChunkBins], b: u64) -> Vec<u64> {
+    let len: u64 = 0u64
+    for ci in 0u64..chunks.len { len += chunks[ci].bins[b].len() }
+    if len == 0u64 { return Vec.new<u64>() }
+    let buf_a: Vec<u64> = Vec.filled<u64>(len, 0u64)
+    let av: [u64] = buf_a.slice_mut(0u64, len)
+    let c0: Vec<u32> = Vec.filled<u32>(1024u64, 0u32)
+    let c1: Vec<u32> = Vec.filled<u32>(512u64, 0u32)
+    let c2: Vec<u32> = Vec.filled<u32>(512u64, 0u32)
+    let c0v: [u32] = c0.slice_mut(0u64, 1024u64)
+    let c1v: [u32] = c1.slice_mut(0u64, 512u64)
+    let c2v: [u32] = c2.slice_mut(0u64, 512u64)
+    let wi: u64 = 0u64
+    for ci in 0u64..chunks.len {
+        let src: [u64] = chunks[ci].bins[b].view_of()
+        for j in 0u64..src.len {
+            let item: u64 = src[j]
+            av[wi] = item
+            wi += 1u64
+            let k: u64 = item >> 32u64
+            c0v[k & 1023u64] += 1u32
+            c1v[(k >> 10u64) & 511u64] += 1u32
+            c2v[(k >> 19u64) & 511u64] += 1u32
+        }
+    }
+    if len == 1u64 { return buf_a }
+    let s0: u32 = 0u32
+    for k in 0u64..1024u64 { let t: u32 = c0v[k]; c0v[k] = s0; s0 += t }
+    let s1: u32 = 0u32; let s2: u32 = 0u32
+    for k in 0u64..512u64 {
+        let t1: u32 = c1v[k]; c1v[k] = s1; s1 += t1
+        let t2: u32 = c2v[k]; c2v[k] = s2; s2 += t2
+    }
+    let buf_b: Vec<u64> = Vec.filled<u64>(len, 0u64)
+    let bv: [u64] = buf_b.slice_mut(0u64, len)
+    for idx in 0u64..len {
+        let item: u64 = av[idx]
+        let bi: u64 = (item >> 32u64) & 1023u64
+        let dst: u64 = c0v[bi].to_u64(); c0v[bi] += 1u32
+        assert dst < len
+        bv[dst] = item
+    }
+    for idx in 0u64..len {
+        let item: u64 = bv[idx]
+        let bi: u64 = (item >> 42u64) & 511u64
+        let dst: u64 = c1v[bi].to_u64(); c1v[bi] += 1u32
+        assert dst < len
+        av[dst] = item
+    }
+    for idx in 0u64..len {
+        let item: u64 = av[idx]
+        let bi: u64 = (item >> 51u64) & 511u64
+        let dst: u64 = c2v[bi].to_u64(); c2v[bi] += 1u32
+        assert dst < len
+        bv[dst] = item
+    }
+    buf_b
+}
+
+/// Exact parallel sorted permutation using fused L2-local Hilbert binning + 16-way parallel 28-bit LSD sort.
+@overflow(wrap)
+pub fn build_sorted_perm_par(coords: [f64], count: u64, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<i32>
+    needs { std.tasks.Tasks }
+    requires count <= 0x3fff_ffffu64 && coords.len >= count * 4u64
+{
+    let chunks: Vec<ChunkBins> = parallel_hilbert_bin16(coords, count, min_x, min_y, max_x, max_y)
+    let cv: [ChunkBins] = chunks.view_of()
+    let bids: Vec<u64> = Vec.with_capacity<u64>(NUM_BUCKETS)
+    for b in 0u64..NUM_BUCKETS { bids.push(b) }
+    let sorted_buckets: Vec<Vec<i32>> = std.tasks.par_map<u64, Vec<i32>>(bids.view_of()) { b =>
+        let sorted: Vec<u64> = sort_bucket_packed(cv, b)
+        let sv: [u64] = sorted.view_of()
+        let res: Vec<i32> = Vec.filled<i32>(sv.len, 0i32)
+        let rv: [i32] = res.slice_mut(0u64, sv.len)
+        for idx in 0u64..sv.len { rv[idx] = (sv[idx] & 0xffff_ffffu64).to_i32() }
+        res
+    }
+    let out_perm: Vec<i32> = Vec.filled<i32>(count, 0i32)
+    let ov: [i32] = out_perm.slice_mut(0u64, count)
+    let wi: u64 = 0u64
+    for b in 0u64..NUM_BUCKETS {
+        let bv: [i32] = sorted_buckets[b].view_of()
+        assert wi + bv.len <= count
+        for j in 0u64..bv.len { ov[wi + j] = bv[j] }
+        wi += bv.len
+    }
+    out_perm
+}
+
+/// Opt-in end-to-end parallel `FlatRTree` build (`caps: [.Scheduler]`, zero unsafe).
+/// Parallelizes validation/bbox reduction, Hilbert binning, 16-bucket LSD sort, and leaf SoA gather.
+/// Produces bit-exact trees matching `spatial.FlatRTree.build_from_flat`.
+@overflow(wrap)
+pub fn build_from_flat_par(coords: [f64], count: u64, node_size_arg: u64) -> spatial.FlatRTree
+    needs { std.tasks.Tasks }
+    fails { spatial.InvalidBox }
+{
+    if count < 16_384u64 || node_size_arg >= count { return spatial.FlatRTree.build_from_flat(coords, count, node_size_arg)? }
+    if count > 0x3fff_ffffu64 || coords.len < count * 4u64 { fail spatial.InvalidBox {} }
+    let chunk_size: u64 = (count + NUM_CHUNKS - 1u64) / NUM_CHUNKS
+    let cids: Vec<u64> = Vec.with_capacity<u64>(NUM_CHUNKS)
+    for ci in 0u64..NUM_CHUNKS { cids.push(ci) }
+    // Stage 1: Parallel box validation + bounding-box reduction
+    let bboxes: Vec<ChunkBBox> = std.tasks.par_map<u64, ChunkBBox>(cids.view_of()) { ci =>
+        let lo: u64 = ci * chunk_size
+        let raw_hi: u64 = lo + chunk_size
+        let hi: u64 = if raw_hi < count { raw_hi } else { count }
+        let lx0: f64 = std.f64.INFINITY; let ly0: f64 = std.f64.INFINITY
+        let lx1: f64 = std.f64.NEG_INFINITY; let ly1: f64 = std.f64.NEG_INFINITY
+        let ok: bool = true
+        if lo < hi {
+            let cs: [f64] = coords[0u64..(hi * 4u64)]
+            for i in lo..hi {
+                let p: u64 = i * 4u64
+                let x0: f64 = cs[p]; let y0: f64 = cs[p + 1u64]
+                let x1: f64 = cs[p + 2u64]; let y1: f64 = cs[p + 3u64]
+                if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) || !std.f64.is_finite(x1) || !std.f64.is_finite(y1) || x0 > x1 || y0 > y1 {
+                    ok = false
+                    break
+                }
+                if x0 < lx0 { lx0 = x0 }; if y0 < ly0 { ly0 = y0 }
+                if x1 > lx1 { lx1 = x1 }; if y1 > ly1 { ly1 = y1 }
+            }
+        }
+        ChunkBBox { ok, min_x: lx0, min_y: ly0, max_x: lx1, max_y: ly1 }
+    }
+    let min_x: f64 = std.f64.INFINITY; let min_y: f64 = std.f64.INFINITY
+    let max_x: f64 = std.f64.NEG_INFINITY; let max_y: f64 = std.f64.NEG_INFINITY
+    for ci in 0u64..bboxes.len() {
+        let bb: ChunkBBox = bboxes[ci]
+        if !bb.ok { fail spatial.InvalidBox {} }
+        if bb.min_x < min_x { min_x = bb.min_x }; if bb.min_y < min_y { min_y = bb.min_y }
+        if bb.max_x > max_x { max_x = bb.max_x }; if bb.max_y > max_y { max_y = bb.max_y }
+    }
+    // Stage 2: Parallel fused Hilbert encoding + L2-local 16-way binning
+    let chunks: Vec<ChunkBins> = parallel_hilbert_bin16(coords, count, min_x, min_y, max_x, max_y)
+    let cv: [ChunkBins] = chunks.view_of()
+    let cs_all: [f64] = coords[0u64..(count * 4u64)]
+    // Stage 3: Parallel 16-bucket 28-bit LSD radix sort + parallel leaf SoA gather
+    let leaves: Vec<BucketLeaves> = std.tasks.par_map<u64, BucketLeaves>(cids.view_of()) { b =>
+        let sorted: Vec<u64> = sort_bucket_packed(cv, b)
+        let sv: [u64] = sorted.view_of()
+        let len: u64 = sv.len
+        let lx0: Vec<f64> = Vec.filled<f64>(len, 0.0)
+        let ly0: Vec<f64> = Vec.filled<f64>(len, 0.0)
+        let lx1: Vec<f64> = Vec.filled<f64>(len, 0.0)
+        let ly1: Vec<f64> = Vec.filled<f64>(len, 0.0)
+        let lix: Vec<i32> = Vec.filled<i32>(len, 0i32)
+        let x0v: [f64] = lx0.slice_mut(0u64, len)
+        let y0v: [f64] = ly0.slice_mut(0u64, len)
+        let x1v: [f64] = lx1.slice_mut(0u64, len)
+        let y1v: [f64] = ly1.slice_mut(0u64, len)
+        let ixv: [i32] = lix.slice_mut(0u64, len)
+        for j in 0u64..len {
+            let id: u64 = sv[j] & 0xffff_ffffu64
+            assert id < count
+            ixv[j] = id.to_i32()
+            let src: u64 = id * 4u64
+            x0v[j] = cs_all[src]
+            y0v[j] = cs_all[src + 1u64]
+            x1v[j] = cs_all[src + 2u64]
+            y1v[j] = cs_all[src + 3u64]
+        }
+        BucketLeaves { bx0: lx0, by0: ly0, bx1: lx1, by1: ly1, indices: lix }
+    }
+    // Stage 4: Contiguous SoA assembly + bottom-up internal tree levels
+    let (total_nodes, _levels) = spatial.FlatRTree.soa_layout(count, node_size_arg)
+    let bx0: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let by0: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let bx1: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let by1: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let indices: Vec<i32> = Vec.filled<i32>(total_nodes, 0i32)
+    let x0_out: [f64] = bx0.slice_mut(0u64, count)
+    let y0_out: [f64] = by0.slice_mut(0u64, count)
+    let x1_out: [f64] = bx1.slice_mut(0u64, count)
+    let y1_out: [f64] = by1.slice_mut(0u64, count)
+    let ix_out: [i32] = indices.slice_mut(0u64, count)
+    let wi: u64 = 0u64
+    for b in 0u64..NUM_BUCKETS {
+        let sx0: [f64] = leaves[b].bx0.view_of()
+        let sy0: [f64] = leaves[b].by0.view_of()
+        let sx1: [f64] = leaves[b].bx1.view_of()
+        let sy1: [f64] = leaves[b].by1.view_of()
+        let six: [i32] = leaves[b].indices.view_of()
+        let blen: u64 = sx0.len
+        assert wi + blen <= count && sy0.len == blen && sx1.len == blen && sy1.len == blen && six.len == blen
+        for j in 0u64..blen {
+            x0_out[wi + j] = sx0[j]
+            y0_out[wi + j] = sy0[j]
+            x1_out[wi + j] = sx1[j]
+            y1_out[wi + j] = sy1[j]
+            ix_out[wi + j] = six[j]
+        }
+        wi += blen
+    }
+    spatial.FlatRTree.build_from_sorted_soa(move bx0, move by0, move bx1, move by1, move indices, count, node_size_arg, min_x, min_y, max_x, max_y)?
+}

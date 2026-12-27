@@ -1,0 +1,750 @@
+// Kernel: delaunay_triangulate combines radix-sorted radial sweephull with adaptive Shewchuk + BigInt orient2d/in_circle2d predicates.
+// Reference: geo/delaunay.blood#orient2d_exact
+// Test: verify_suite/wave4_verify_tests.blood#verify.compare: Delaunay empty-circle, CCW, halfedge symmetry, collinear/UTM (200 trials)
+namespace geo
+
+priv const SHEWCHUK_EPS: f64 = 1.1102230246251565e-16
+priv const CCW_ERR_A: f64 = (3.0 + 16.0 * SHEWCHUK_EPS) * SHEWCHUK_EPS
+priv const ICC_ERR_A: f64 = (10.0 + 96.0 * SHEWCHUK_EPS) * SHEWCHUK_EPS
+priv const NORMAL_FILTER_FLOOR: f64 = 1e-292
+
+pub struct DelaunayResult {
+    pub triangles: Vec<u32>
+    pub halfedges: Vec<i32>
+    pub hull: Vec<u32>
+}
+
+priv fn bigint_sign_f64(v: std.bigint.BigInt) -> f64 {
+    let z: std.bigint.BigInt = std.bigint.BigInt.zero()
+    if v > z { 1.0 } else if v < z { -1.0 } else { 0.0 }
+}
+
+priv fn orient2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
+    let iax: std.bigint.BigInt = spatial.subnormal_units(ax)
+    let iay: std.bigint.BigInt = spatial.subnormal_units(ay)
+    let ibx: std.bigint.BigInt = spatial.subnormal_units(bx)
+    let iby: std.bigint.BigInt = spatial.subnormal_units(by)
+    let icx: std.bigint.BigInt = spatial.subnormal_units(cx)
+    let icy: std.bigint.BigInt = spatial.subnormal_units(cy)
+    let det: std.bigint.BigInt = iax.sub(icx).mul(iby.sub(icy)).sub(iay.sub(icy).mul(ibx.sub(icx)))
+    bigint_sign_f64(det)
+}
+
+/// Exact adaptive 2D orientation predicate (Shewchuk fast filter + exact `spatial.subnormal_units` BigInt fallback).
+/// Returns `> 0` if `(a, b, c)` is CCW (left turn), `< 0` if CW, `0` if strictly collinear, `NaN` if any coordinate is non-finite.
+pub fn orient2d(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
+    orient2d_m(ax, ay, bx, by, cx, cy, 0u8)
+}
+
+/// Package-private `orient2d` entry for real mutation testing (`0u8` = production, `1u8` = naive float without exact BigInt fallback).
+priv fn orient2d_m(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, mut_mode: u8) -> f64 {
+    if !std.f64.is_finite(ax) || !std.f64.is_finite(ay) || !std.f64.is_finite(bx)
+        || !std.f64.is_finite(by) || !std.f64.is_finite(cx) || !std.f64.is_finite(cy)
+    {
+        return std.f64.NAN
+    }
+    let det_l: f64 = (ax - cx) * (by - cy)
+    let det_r: f64 = (ay - cy) * (bx - cx)
+    let det: f64 = det_l - det_r
+    if mut_mode == 1u8 { return det }
+    let det_sum: f64 = std.f64.abs(det_l) + std.f64.abs(det_r)
+    if std.f64.is_finite(det_sum) && det_sum >= NORMAL_FILTER_FLOOR && std.f64.abs(det) >= CCW_ERR_A * det_sum {
+        return det
+    }
+    if det == 0.0 && det_sum == 0.0 && ((ax == cx && ay == cy) || (bx == cx && by == cy) || (ax == bx && ay == by)) {
+        return 0.0
+    }
+    orient2d_exact(ax, ay, bx, by, cx, cy)
+}
+
+priv fn in_circle2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, px: f64, py: f64) -> f64 {
+    let ipx: std.bigint.BigInt = spatial.subnormal_units(px)
+    let ipy: std.bigint.BigInt = spatial.subnormal_units(py)
+    let dx: std.bigint.BigInt = spatial.subnormal_units(ax).sub(ipx)
+    let dy: std.bigint.BigInt = spatial.subnormal_units(ay).sub(ipy)
+    let ex: std.bigint.BigInt = spatial.subnormal_units(bx).sub(ipx)
+    let ey: std.bigint.BigInt = spatial.subnormal_units(by).sub(ipy)
+    let fx: std.bigint.BigInt = spatial.subnormal_units(cx).sub(ipx)
+    let fy: std.bigint.BigInt = spatial.subnormal_units(cy).sub(ipy)
+    let ap: std.bigint.BigInt = dx.mul(dx).add(dy.mul(dy))
+    let bp: std.bigint.BigInt = ex.mul(ex).add(ey.mul(ey))
+    let cp: std.bigint.BigInt = fx.mul(fx).add(fy.mul(fy))
+    let t1: std.bigint.BigInt = dx.mul(ey.mul(cp).sub(bp.mul(fy)))
+    let t2: std.bigint.BigInt = dy.mul(ex.mul(cp).sub(bp.mul(fx)))
+    let t3: std.bigint.BigInt = ap.mul(ex.mul(fy).sub(ey.mul(fx)))
+    bigint_sign_f64(t1.sub(t2).add(t3))
+}
+
+/// Exact adaptive 2D inCircle predicate (Shewchuk fast filter + exact `spatial.subnormal_units` BigInt fallback).
+/// Returns `> 0` if `(px, py)` lies strictly inside circumcircle of CCW `(a, b, c)`, `< 0` outside, `0` cocircular.
+pub fn in_circle2d(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, px: f64, py: f64) -> f64 {
+    if !std.f64.is_finite(ax) || !std.f64.is_finite(ay) || !std.f64.is_finite(bx) || !std.f64.is_finite(by)
+        || !std.f64.is_finite(cx) || !std.f64.is_finite(cy) || !std.f64.is_finite(px) || !std.f64.is_finite(py)
+    {
+        return std.f64.NAN
+    }
+    let dx: f64 = ax - px
+    let dy: f64 = ay - py
+    let ex: f64 = bx - px
+    let ey: f64 = by - py
+    let fx: f64 = cx - px
+    let fy: f64 = cy - py
+    let ap: f64 = dx * dx + dy * dy
+    let bp: f64 = ex * ex + ey * ey
+    let cp: f64 = fx * fx + fy * fy
+    let eycp: f64 = ey * cp
+    let bpfy: f64 = bp * fy
+    let excp: f64 = ex * cp
+    let bpfx: f64 = bp * fx
+    let exfy: f64 = ex * fy
+    let eyfx: f64 = ey * fx
+    let det: f64 = dx * (eycp - bpfy) - dy * (excp - bpfx) + ap * (exfy - eyfx)
+    let perm: f64 = (std.f64.abs(eycp) + std.f64.abs(bpfy)) * std.f64.abs(dx)
+        + (std.f64.abs(excp) + std.f64.abs(bpfx)) * std.f64.abs(dy)
+        + (std.f64.abs(exfy) + std.f64.abs(eyfx)) * ap
+    // Bound both normal relative rounding (ICC_ERR_A * perm) and any subnormal underflow in 2nd/3rd-degree terms
+    // amplified by a large cofactor: total subnormal error <= 16 * max(ap, bp, cp, 1.0) * 2^-1074 << 1e-300 * (ap + bp + cp + 1.0).
+    let sum_sq: f64 = ap + bp + cp
+    if std.f64.is_finite(perm) && std.f64.is_finite(sum_sq) && std.f64.abs(det) >= ICC_ERR_A * perm + 1e-300 * (sum_sq + 1.0) {
+        return det
+    }
+    if det == 0.0 && perm == 0.0 && dx == 0.0 && dy == 0.0 && ex == 0.0 && ey == 0.0 && fx == 0.0 && fy == 0.0 {
+        return 0.0
+    }
+    in_circle2d_exact(ax, ay, bx, by, cx, cy, px, py)
+}
+
+@inline
+priv fn pseudo_angle(dx: f64, dy: f64) -> f64 {
+    let s: f64 = std.f64.abs(dx) + std.f64.abs(dy)
+    if s == 0.0 { return 0.0 }
+    let p: f64 = dx / s
+    (if dy >= 0.0 { 1.0 - p } else { 3.0 + p }) * 0.25
+}
+
+@inline
+priv fn hash_key(dx: f64, dy: f64, hash_size: u64, hash_mask: u64) -> u64 {
+    let raw: f64 = pseudo_angle(dx, dy) * hash_size.to_f64()
+    if !std.f64.is_finite(raw) || raw <= 0.0 { return 0u64 }
+    raw.to_u64() & hash_mask
+}
+
+@inline
+priv fn scaled_diff(a: f64, b: f64, scale_mode: u8, half_span: f64) -> f64 {
+    if scale_mode == 0u8 {
+        a - b
+    } else if scale_mode == 1u8 {
+        (a * 0.5 - b * 0.5) / half_span
+    } else {
+        (a - b) / half_span
+    }
+}
+
+@overflow(wrap)
+priv fn legalize(
+    start_a: u64,
+    coords: [f64],
+    mut triangles: [u32],
+    mut halfedges: [i32],
+    mut hull_tri: [u32],
+    mut edge_stack: Vec<i32>,
+) {
+    let n: u64 = coords.len / 2u64
+    let t_len: u64 = if triangles.len < halfedges.len { triangles.len } else { halfedges.len }
+    if n == 0u64 || hull_tri.len < n || coords.len < n * 2u64 || t_len < 3u64 { return }
+    let a: u64 = start_a
+    edge_stack.clear()
+    loop () {
+        if a >= t_len { break }
+        let b_i: i32 = halfedges[a]
+        if b_i == -1i32 {
+            if edge_stack.is_empty() { break }
+            a = (edge_stack.pop() ?? 0i32).to_u64()
+            continue()
+        }
+        let b: u64 = b_i.to_u64()
+        if b >= t_len { break }
+        let am: u64 = a % 3u64
+        let ap: u64 = if am == 0u64 { a + 2u64 } else { a - 1u64 }
+        let an: u64 = if am == 2u64 { a - 2u64 } else { a + 1u64 }
+        let bm: u64 = b % 3u64
+        let bp: u64 = if bm == 0u64 { b + 2u64 } else { b - 1u64 }
+        if ap >= t_len || an >= t_len || bp >= t_len { break }
+        let p0: u64 = triangles[ap].to_u64()
+        let pa: u64 = triangles[a].to_u64()
+        let pb: u64 = triangles[an].to_u64()
+        let p1: u64 = triangles[bp].to_u64()
+        if p0 >= n || pa >= n || pb >= n || p1 >= n { break }
+
+        let px: f64 = coords[p1 * 2u64]
+        let py: f64 = coords[p1 * 2u64 + 1u64]
+        let p0x: f64 = coords[p0 * 2u64]
+        let p0y: f64 = coords[p0 * 2u64 + 1u64]
+        let pax: f64 = coords[pa * 2u64]
+        let pay: f64 = coords[pa * 2u64 + 1u64]
+        let pbx: f64 = coords[pb * 2u64]
+        let pby: f64 = coords[pb * 2u64 + 1u64]
+
+        let det: f64 = in_circle2d(p0x, p0y, pax, pay, pbx, pby, px, py)
+        if det > 0.0 {
+            triangles[b] = p0.to_u32()
+            triangles[a] = p1.to_u32()
+            let hbp: i32 = halfedges[bp]
+            let hap: i32 = halfedges[ap]
+            halfedges[a] = hbp
+            if hbp != -1i32 {
+                let hbpu: u64 = hbp.to_u64()
+                if hbpu < t_len { halfedges[hbpu] = a.to_i32() }
+            }
+            halfedges[b] = hap
+            if hap != -1i32 {
+                let hapu: u64 = hap.to_u64()
+                if hapu < t_len { halfedges[hapu] = b.to_i32() }
+            }
+            halfedges[ap] = bp.to_i32()
+            halfedges[bp] = ap.to_i32()
+            if hbp == -1i32 { hull_tri[p1] = a.to_u32() }
+            if hap == -1i32 { hull_tri[p0] = b.to_u32() }
+            let next_e: u64 = if bm == 2u64 { b - 2u64 } else { b + 1u64 }
+            edge_stack.push(next_e.to_i32())
+            continue()
+        } else {
+            if edge_stack.is_empty() { break }
+            a = (edge_stack.pop() ?? 0i32).to_u64()
+            continue()
+        }
+    }
+}
+
+/// High-speed flat 2D Delaunay triangulation (Delaunator sweephull + Lawson flip),
+/// reusing `core.radix_sort_f64_perm` and exact adaptive Shewchuk `orient2d` / `in_circle2d` (`spatial.subnormal_units`).
+/// Returns strictly CCW `triangles`, twin `halfedges` (`-1` on hull), and CCW `hull` vertex indices.
+@overflow(wrap)
+pub fn delaunay_triangulate(coords: [f64]) -> DelaunayResult {
+    let n: u64 = coords.len / 2u64
+    if n < 3u64 || coords.len < n * 2u64 {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+    let min_x: f64 = std.f64.INFINITY; let min_y: f64 = std.f64.INFINITY
+    let max_x: f64 = std.f64.NEG_INFINITY; let max_y: f64 = std.f64.NEG_INFINITY
+    for i in 0u64..n {
+        let x: f64 = coords[i * 2u64]
+        let y: f64 = coords[i * 2u64 + 1u64]
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
+        if x < min_x { min_x = x }; if y < min_y { min_y = y }
+        if x > max_x { max_x = x }; if y > max_y { max_y = y }
+    }
+    if !std.f64.is_finite(min_x) || !std.f64.is_finite(min_y) || !std.f64.is_finite(max_x) || !std.f64.is_finite(max_y) {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+    let raw_sx: f64 = max_x - min_x
+    let raw_sy: f64 = max_y - min_y
+    let raw_span: f64 = if raw_sx > raw_sy { raw_sx } else { raw_sy }
+    let finite_span: bool = std.f64.is_finite(raw_sx) && std.f64.is_finite(raw_sy)
+    let half_span: f64 = if finite_span {
+        if raw_span < 1e-140 { raw_span } else { raw_span * 0.5 }
+    } else {
+        let hx: f64 = max_x * 0.5 - min_x * 0.5
+        let hy: f64 = max_y * 0.5 - min_y * 0.5
+        if hx > hy { hx } else { hy }
+    }
+    let mid_x: f64 = if finite_span && raw_span < 1e-140 { min_x + raw_sx * 0.5 } else { min_x * 0.5 + max_x * 0.5 }
+    let mid_y: f64 = if finite_span && raw_span < 1e-140 { min_y + raw_sy * 0.5 } else { min_y * 0.5 + max_y * 0.5 }
+    if half_span == 0.0 || !std.f64.is_finite(half_span) {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+    let scale_mode: u8 = if !finite_span || half_span > 1e140 { 1u8 } else if half_span < 1e-140 { 2u8 } else { 0u8 }
+
+    let i0: i64 = -1i64
+    let min_dist: f64 = std.f64.INFINITY
+    for i in 0u64..n {
+        let x: f64 = coords[i * 2u64]; let y: f64 = coords[i * 2u64 + 1u64]
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
+        let dx: f64 = scaled_diff(x, mid_x, scale_mode, half_span)
+        let dy: f64 = scaled_diff(y, mid_y, scale_mode, half_span)
+        let d: f64 = dx * dx + dy * dy
+        if d < min_dist { i0 = i.to_i64(); min_dist = d }
+    }
+    if i0 < 0i64 {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+    let u0: u64 = i0.to_u64()
+    let p0x: f64 = coords[u0 * 2u64]; let p0y: f64 = coords[u0 * 2u64 + 1u64]
+
+    let i1: i64 = -1i64
+    min_dist = std.f64.INFINITY
+    for i in 0u64..n {
+        if i == u0 { continue }
+        let x: f64 = coords[i * 2u64]; let y: f64 = coords[i * 2u64 + 1u64]
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) || (x == p0x && y == p0y) { continue }
+        let dx: f64 = scaled_diff(x, p0x, scale_mode, half_span)
+        let dy: f64 = scaled_diff(y, p0y, scale_mode, half_span)
+        let d: f64 = dx * dx + dy * dy
+        if d < min_dist { i1 = i.to_i64(); min_dist = d }
+    }
+    if i1 < 0i64 {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+    let u1: u64 = i1.to_u64()
+    let p1x: f64 = coords[u1 * 2u64]; let p1y: f64 = coords[u1 * 2u64 + 1u64]
+    let dx10: f64 = scaled_diff(p1x, p0x, scale_mode, half_span)
+    let dy10: f64 = scaled_diff(p1y, p0y, scale_mode, half_span)
+    let bl10: f64 = dx10 * dx10 + dy10 * dy10
+
+    let i2: i64 = -1i64
+    let fallback_i2: i64 = -1i64
+    let min_rad: f64 = std.f64.INFINITY
+    for i in 0u64..n {
+        if i == u0 || i == u1 { continue }
+        let ix: f64 = coords[i * 2u64]; let iy: f64 = coords[i * 2u64 + 1u64]
+        if !std.f64.is_finite(ix) || !std.f64.is_finite(iy) { continue }
+        if orient2d(p0x, p0y, p1x, p1y, ix, iy) == 0.0 { continue }
+        if fallback_i2 < 0i64 { fallback_i2 = i.to_i64() }
+        let ex: f64 = scaled_diff(ix, p0x, scale_mode, half_span)
+        let ey: f64 = scaled_diff(iy, p0y, scale_mode, half_span)
+        let cl: f64 = ex * ex + ey * ey
+        let det: f64 = dx10 * ey - dy10 * ex
+        if det == 0.0 { continue }
+        let d: f64 = 0.5 / det
+        let rx: f64 = (ey * bl10 - dy10 * cl) * d
+        let ry: f64 = (dx10 * cl - ex * bl10) * d
+        let r: f64 = rx * rx + ry * ry
+        if std.f64.is_finite(r) && r < min_rad { i2 = i.to_i64(); min_rad = r }
+    }
+    if i2 < 0i64 { i2 = fallback_i2 }
+    if i2 < 0i64 {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+    let u2: u64 = i2.to_u64()
+    let p2x: f64 = coords[u2 * 2u64]; let p2y: f64 = coords[u2 * 2u64 + 1u64]
+
+    if orient2d(p0x, p0y, p1x, p1y, p2x, p2y) < 0.0 {
+        let tu: u64 = u1; u1 = u2; u2 = tu
+        let tx: f64 = p1x; p1x = p2x; p2x = tx
+        let ty: f64 = p1y; p1y = p2y; p2y = ty
+    }
+
+    let c_dx: f64 = scaled_diff(p1x, p0x, scale_mode, half_span)
+    let c_dy: f64 = scaled_diff(p1y, p0y, scale_mode, half_span)
+    let c_ex: f64 = scaled_diff(p2x, p0x, scale_mode, half_span)
+    let c_ey: f64 = scaled_diff(p2y, p0y, scale_mode, half_span)
+    let c_bl: f64 = c_dx * c_dx + c_dy * c_dy
+    let c_cl: f64 = c_ex * c_ex + c_ey * c_ey
+    let c_det: f64 = c_dx * c_ey - c_dy * c_ex
+    let cx: f64 = p0x / 3.0 + p1x / 3.0 + p2x / 3.0
+    let cy: f64 = p0y / 3.0 + p1y / 3.0 + p2y / 3.0
+    if c_det != 0.0 && std.f64.is_finite(c_det) {
+        let c_d: f64 = 0.5 / c_det
+        let crx: f64 = (c_ey * c_bl - c_dy * c_cl) * c_d
+        let cry: f64 = (c_dx * c_cl - c_ex * c_bl) * c_d
+        let cand_x: f64 = if scale_mode == 0u8 {
+            p0x + crx
+        } else if scale_mode == 1u8 {
+            (p0x + crx * half_span) + crx * half_span
+        } else {
+            p0x + crx * half_span
+        }
+        let cand_y: f64 = if scale_mode == 0u8 {
+            p0y + cry
+        } else if scale_mode == 1u8 {
+            (p0y + cry * half_span) + cry * half_span
+        } else {
+            p0y + cry * half_span
+        }
+        if std.f64.is_finite(cand_x) && std.f64.is_finite(cand_y)
+            && std.f64.abs(scaled_diff(p0x, cand_x, scale_mode, half_span)) <= 1e140
+            && std.f64.abs(scaled_diff(p0y, cand_y, scale_mode, half_span)) <= 1e140
+        {
+            cx = cand_x
+            cy = cand_y
+        }
+    }
+
+    let dists: Vec<f64> = Vec.filled<f64>(n, std.f64.INFINITY)
+    let dv: [f64] = dists.view_of_mut()
+    if dv.len < n {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+    for i in 0u64..n {
+        let x: f64 = coords[i * 2u64]; let y: f64 = coords[i * 2u64 + 1u64]
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
+        let dx: f64 = scaled_diff(x, cx, scale_mode, half_span)
+        let dy: f64 = scaled_diff(y, cy, scale_mode, half_span)
+        dv[i] = dx * dx + dy * dy
+    }
+    let order: Vec<i32> = core.radix_sort_f64_perm(dists.view_of(), n)
+    let ov: [i32] = order.view_of()
+
+    let max_tris: u64 = if 2u64 * n > 5u64 { 2u64 * n - 5u64 } else { 1u64 }
+    let tri_cap: u64 = max_tris * 3u64
+    let root_n: u64 = std.f64.sqrt(n.to_f64()).to_u64() + 1u64
+    let hash_size: u64 = core.next_pow2_u64(if root_n < 4u64 { 4u64 } else { root_n })
+    let hash_mask: u64 = hash_size - 1u64
+    let hull_prev: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let hull_next: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let hull_tri: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let hull_hash: Vec<i32> = Vec.filled<i32>(hash_size, -1i32)
+    let triangles: Vec<u32> = Vec.filled<u32>(tri_cap, 0u32)
+    let halfedges: Vec<i32> = Vec.filled<i32>(tri_cap, -1i32)
+    let edge_stack: Vec<i32> = Vec.with_capacity<i32>(512u64)
+
+    let hp: [u32] = hull_prev.view_of_mut()
+    let hn: [u32] = hull_next.view_of_mut()
+    let ht: [u32] = hull_tri.view_of_mut()
+    let hh: [i32] = hull_hash.view_of_mut()
+    let tv: [u32] = triangles.view_of_mut()
+    let hv: [i32] = halfedges.view_of_mut()
+    if ov.len < n || hp.len < n || hn.len < n || ht.len < n || hh.len < hash_size || tv.len < tri_cap || hv.len < tri_cap || tri_cap < 3u64 || u0 >= n || u1 >= n || u2 >= n {
+        return DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    }
+
+    let hull_start: u64 = u0
+    hn[u0] = u1.to_u32(); hn[u1] = u2.to_u32(); hn[u2] = u0.to_u32()
+    hp[u0] = u2.to_u32(); hp[u1] = u0.to_u32(); hp[u2] = u1.to_u32()
+    ht[u0] = 0u32; ht[u1] = 1u32; ht[u2] = 2u32
+    let hk0: u64 = hash_key(scaled_diff(p0x, cx, scale_mode, half_span), scaled_diff(p0y, cy, scale_mode, half_span), hash_size, hash_mask)
+    let hk1: u64 = hash_key(scaled_diff(p1x, cx, scale_mode, half_span), scaled_diff(p1y, cy, scale_mode, half_span), hash_size, hash_mask)
+    let hk2: u64 = hash_key(scaled_diff(p2x, cx, scale_mode, half_span), scaled_diff(p2y, cy, scale_mode, half_span), hash_size, hash_mask)
+    if hk0 < hash_size { hh[hk0] = u0.to_i32() }
+    if hk1 < hash_size { hh[hk1] = u1.to_i32() }
+    if hk2 < hash_size { hh[hk2] = u2.to_i32() }
+
+    tv[0u64] = u0.to_u32(); tv[1u64] = u1.to_u32(); tv[2u64] = u2.to_u32()
+    hv[0u64] = -1i32; hv[1u64] = -1i32; hv[2u64] = -1i32
+    let tri_len: u64 = 3u64
+    let prev_x: f64 = std.f64.NAN
+    let prev_y: f64 = std.f64.NAN
+
+    for k in 0u64..n {
+        let i: u64 = ov[k].to_u64()
+        if i >= n || i == u0 || i == u1 || i == u2 { continue }
+        let px: f64 = coords[i * 2u64]; let py: f64 = coords[i * 2u64 + 1u64]
+        if !std.f64.is_finite(px) || !std.f64.is_finite(py) || (px == prev_x && py == prev_y) { continue }
+        prev_x = px; prev_y = py
+
+        let key: u64 = hash_key(scaled_diff(px, cx, scale_mode, half_span), scaled_diff(py, cy, scale_mode, half_span), hash_size, hash_mask)
+        let start_i: i64 = -1i64
+        for j in 0u64..hash_size {
+            let slot: u64 = (key + j) & hash_mask
+            if slot < hash_size {
+                let cand: i32 = hh[slot]
+                if cand != -1i32 {
+                    let cu: u64 = cand.to_u64()
+                    if cu < n && cand.to_u32() != hn[cu] {
+                        start_i = cand.to_i64()
+                        break
+                    }
+                }
+            }
+        }
+        let start: u64 = if start_i < 0i64 { hull_start } else { start_i.to_u64() }
+        if start >= n { continue }
+        let e0: u64 = hp[start].to_u64()
+        if e0 >= n { continue }
+        let e: i64 = e0.to_i64()
+        let q: u64 = hn[e0].to_u64()
+        loop () {
+            let eu: u64 = e.to_u64()
+            if eu >= n { e = -1i64; break }
+            q = hn[eu].to_u64()
+            if q >= n { e = -1i64; break }
+            let det: f64 = orient2d(px, py, coords[eu * 2u64], coords[eu * 2u64 + 1u64], coords[q * 2u64], coords[q * 2u64 + 1u64])
+            if det < 0.0 { break }
+            e = q.to_i64()
+            if q == e0 { e = -1i64; break }
+            continue()
+        }
+        if e < 0i64 { continue }
+        let eu: u64 = e.to_u64()
+        if eu >= n || q >= n || tri_len + 2u64 >= tri_cap { continue }
+
+        let t: u64 = tri_len
+        tv[t] = eu.to_u32(); tv[t + 1u64] = i.to_u32(); tv[t + 2u64] = q.to_u32()
+        tri_len += 3u64
+        let hte: i32 = ht[eu].to_i32()
+        hv[t] = -1i32; hv[t + 1u64] = -1i32; hv[t + 2u64] = hte
+        if hte != -1i32 {
+            let hteu: u64 = hte.to_u64()
+            if hteu < tri_cap { hv[hteu] = (t + 2u64).to_i32() }
+        }
+        ht[eu] = t.to_u32()
+        ht[i] = (t + 1u64).to_u32()
+        legalize(t + 2u64, coords, mut tv, mut hv, mut ht, mut edge_stack)
+
+        let hz_start: u64 = eu
+        let hz_end: u64 = q
+        // Forward horizon walk
+        loop () {
+            if hz_end >= n { break }
+            let nxt: u64 = hn[hz_end].to_u64()
+            if nxt >= n { break }
+            let det: f64 = orient2d(px, py, coords[hz_end * 2u64], coords[hz_end * 2u64 + 1u64], coords[nxt * 2u64], coords[nxt * 2u64 + 1u64])
+            if det >= 0.0 { break }
+            if tri_len + 2u64 >= tri_cap { break }
+            t = tri_len
+            tv[t] = hz_end.to_u32(); tv[t + 1u64] = i.to_u32(); tv[t + 2u64] = nxt.to_u32()
+            tri_len += 3u64
+            let hti: i32 = ht[i].to_i32()
+            let htn: i32 = ht[hz_end].to_i32()
+            hv[t] = hti
+            if hti != -1i32 {
+                let htiu: u64 = hti.to_u64()
+                if htiu < tri_cap { hv[htiu] = t.to_i32() }
+            }
+            hv[t + 1u64] = -1i32
+            hv[t + 2u64] = htn
+            if htn != -1i32 {
+                let htnu: u64 = htn.to_u64()
+                if htnu < tri_cap { hv[htnu] = (t + 2u64).to_i32() }
+            }
+            ht[i] = (t + 1u64).to_u32()
+            legalize(t + 2u64, coords, mut tv, mut hv, mut ht, mut edge_stack)
+            hn[hz_end] = hz_end.to_u32()
+            hz_end = nxt
+            continue()
+        }
+        // Backward horizon walk
+        if eu == e0 {
+            loop () {
+                if hz_start >= n { break }
+                let prv: u64 = hp[hz_start].to_u64()
+                if prv >= n { break }
+                let det: f64 = orient2d(px, py, coords[prv * 2u64], coords[prv * 2u64 + 1u64], coords[hz_start * 2u64], coords[hz_start * 2u64 + 1u64])
+                if det >= 0.0 { break }
+                if tri_len + 2u64 >= tri_cap { break }
+                t = tri_len
+                tv[t] = prv.to_u32(); tv[t + 1u64] = i.to_u32(); tv[t + 2u64] = hz_start.to_u32()
+                tri_len += 3u64
+                let hts: i32 = ht[hz_start].to_i32()
+                let htp: i32 = ht[prv].to_i32()
+                hv[t] = -1i32
+                hv[t + 1u64] = hts
+                if hts != -1i32 {
+                    let htsu: u64 = hts.to_u64()
+                    if htsu < tri_cap { hv[htsu] = (t + 1u64).to_i32() }
+                }
+                hv[t + 2u64] = htp
+                if htp != -1i32 {
+                    let htpu: u64 = htp.to_u64()
+                    if htpu < tri_cap { hv[htpu] = (t + 2u64).to_i32() }
+                }
+                ht[prv] = t.to_u32()
+                legalize(t + 2u64, coords, mut tv, mut hv, mut ht, mut edge_stack)
+                hn[hz_start] = hz_start.to_u32()
+                hz_start = prv
+                continue()
+            }
+        }
+        if hz_start >= n || hz_end >= n { continue }
+        hull_start = hz_start
+        hp[i] = hz_start.to_u32()
+        hn[hz_start] = i.to_u32()
+        hn[i] = hz_end.to_u32()
+        hp[hz_end] = i.to_u32()
+        if key < hash_size { hh[key] = i.to_i32() }
+        let hks: u64 = hash_key(scaled_diff(coords[hz_start * 2u64], cx, scale_mode, half_span), scaled_diff(coords[hz_start * 2u64 + 1u64], cy, scale_mode, half_span), hash_size, hash_mask)
+        if hks < hash_size { hh[hks] = hz_start.to_i32() }
+    }
+
+    let hull_len: u64 = 1u64
+    let cur_e: u64 = if hull_start < n { hn[hull_start].to_u64() } else { hull_start }
+    while cur_e != hull_start && cur_e < n && hull_len <= n {
+        hull_len += 1u64
+        cur_e = hn[cur_e].to_u64()
+    }
+    let hull: Vec<u32> = Vec.with_capacity<u32>(hull_len)
+    cur_e = hull_start
+    for _ in 0u64..hull_len {
+        if cur_e >= n { break }
+        hull.push(cur_e.to_u32())
+        cur_e = hn[cur_e].to_u64()
+    }
+    triangles.truncate(tri_len)
+    halfedges.truncate(tri_len)
+    DelaunayResult { triangles, halfedges, hull }
+}
+
+/// Compute dual Voronoi circumcenters `[vx0, vy0, ...]` (1 per Delaunay triangle).
+/// Returns empty `Vec` if `triangles.len % 3 != 0`; writes `(NaN, NaN)` for OOB indices or degenerate/collinear triangles.
+pub fn voronoi_circumcenters(coords: [f64], triangles: [u32]) -> Vec<f64> {
+    if triangles.len % 3u64 != 0u64 { return Vec.new<f64>() }
+    let n: u64 = coords.len / 2u64
+    let tri_count: u64 = triangles.len / 3u64
+    let out: Vec<f64> = Vec.filled<f64>(tri_count * 2u64, std.f64.NAN)
+    let ov: [f64] = out.view_of_mut()
+    for t in 0u64..tri_count {
+        let b: u64 = t * 3u64
+        let ia: u64 = triangles[b].to_u64()
+        let ib: u64 = triangles[b + 1u64].to_u64()
+        let ic: u64 = triangles[b + 2u64].to_u64()
+        if ia >= n || ib >= n || ic >= n { continue }
+        let ax: f64 = coords[ia * 2u64]; let ay: f64 = coords[ia * 2u64 + 1u64]
+        let bx: f64 = coords[ib * 2u64]; let by: f64 = coords[ib * 2u64 + 1u64]
+        let cx: f64 = coords[ic * 2u64]; let cy: f64 = coords[ic * 2u64 + 1u64]
+        if !std.f64.is_finite(ax) || !std.f64.is_finite(ay)
+            || !std.f64.is_finite(bx) || !std.f64.is_finite(by)
+            || !std.f64.is_finite(cx) || !std.f64.is_finite(cy)
+        {
+            continue
+        }
+        let dx: f64 = bx - ax; let dy: f64 = by - ay
+        let ex: f64 = cx - ax; let ey: f64 = cy - ay
+        if std.f64.is_finite(dx) && std.f64.is_finite(dy) && std.f64.is_finite(ex) && std.f64.is_finite(ey) {
+            let adx: f64 = std.f64.abs(dx); let ady: f64 = std.f64.abs(dy)
+            let aex: f64 = std.f64.abs(ex); let aey: f64 = std.f64.abs(ey)
+            let b_m: f64 = if adx > ady { adx } else { ady }
+            let e_m: f64 = if aex > aey { aex } else { aey }
+            if b_m == 0.0 || e_m == 0.0 { continue }
+            // Cancel common factor b_m * e_m analytically so sliver & subnormal triangles never hit cubic/quadratic underflow
+            let ubx: f64 = dx / b_m; let uby: f64 = dy / b_m
+            let uex: f64 = ex / e_m; let uey: f64 = ey / e_m
+            let u_denom: f64 = ubx * uey - uby * uex
+            if u_denom == 0.0 || !std.f64.is_finite(u_denom) { continue }
+            let hbl: f64 = 0.5 * (ubx * ubx + uby * uby)
+            let hel: f64 = 0.5 * (uex * uex + uey * uey)
+            let kbx: f64 = (uey * hbl) / u_denom; let kex: f64 = (uby * hel) / u_denom
+            let kby: f64 = (uex * hbl) / u_denom; let key: f64 = (ubx * hel) / u_denom
+            let vx: f64 = ax + (b_m * kbx - e_m * kex)
+            let vy: f64 = ay + (e_m * key - b_m * kby)
+            if std.f64.is_finite(vx) && std.f64.is_finite(vy) {
+                ov[t * 2u64] = vx
+                ov[t * 2u64 + 1u64] = vy
+                continue
+            }
+        }
+        // Overflowing-delta / ±f64::MAX fallback: identical b_m * e_m cancellation on halved differences
+        let hdx: f64 = bx * 0.5 - ax * 0.5; let hdy: f64 = by * 0.5 - ay * 0.5
+        let hex: f64 = cx * 0.5 - ax * 0.5; let hey: f64 = cy * 0.5 - ay * 0.5
+        let ahdx: f64 = std.f64.abs(hdx); let ahdy: f64 = std.f64.abs(hdy)
+        let ahex: f64 = std.f64.abs(hex); let ahey: f64 = std.f64.abs(hey)
+        let hb_m: f64 = if ahdx > ahdy { ahdx } else { ahdy }
+        let he_m: f64 = if ahex > ahey { ahex } else { ahey }
+        if hb_m == 0.0 || he_m == 0.0 || !std.f64.is_finite(hb_m) || !std.f64.is_finite(he_m) { continue }
+        let ubx: f64 = hdx / hb_m; let uby: f64 = hdy / hb_m
+        let uex: f64 = hex / he_m; let uey: f64 = hey / he_m
+        let u_denom: f64 = ubx * uey - uby * uex
+        if u_denom == 0.0 || !std.f64.is_finite(u_denom) { continue }
+        let hbl: f64 = 0.5 * (ubx * ubx + uby * uby)
+        let hel: f64 = 0.5 * (uex * uex + uey * uey)
+        let kbx: f64 = (uey * hbl) / u_denom; let kex: f64 = (uby * hel) / u_denom
+        let kby: f64 = (uex * hbl) / u_denom; let key: f64 = (ubx * hel) / u_denom
+        let hox: f64 = hb_m * kbx - he_m * kex
+        let hoy: f64 = he_m * key - hb_m * kby
+        let vx: f64 = (ax + hox) + hox
+        let vy: f64 = (ay + hoy) + hoy
+        if std.f64.is_finite(vx) && std.f64.is_finite(vy) {
+            ov[t * 2u64] = vx
+            ov[t * 2u64 + 1u64] = vy
+        }
+    }
+    out
+}
+
+/// Verify strict CCW orientation, twin half-edge symmetry, CCW convex hull & `-1` boundary bijection,
+/// full unique-vertex coverage, Euler's formula (`T == 2V - 2 - H`), non-vacuity on non-collinear point sets,
+/// and exact BigInt empty-circumcircle Delaunay invariant (independent of float Shewchuk filters).
+pub fn verify_delaunay_mesh(coords: [f64], res: DelaunayResult) -> bool {
+    let n: u64 = coords.len / 2u64
+    let tris: [u32] = res.triangles.view_of()
+    let he: [i32] = res.halfedges.view_of()
+    let hull: [u32] = res.hull.view_of()
+    if tris.len != he.len || tris.len % 3u64 != 0u64 { return false }
+    let t_cnt: u64 = tris.len / 3u64
+    if t_cnt == 0u64 {
+        // Non-vacuity check: empty triangulation is valid ONLY when all finite points are collinear (or < 3 distinct points).
+        let p0_set: bool = false; let p1_set: bool = false
+        let x0: f64 = 0.0; let y0: f64 = 0.0
+        let x1: f64 = 0.0; let y1: f64 = 0.0
+        for p in 0u64..n {
+            let px: f64 = coords[p * 2u64]; let py: f64 = coords[p * 2u64 + 1u64]
+            if !std.f64.is_finite(px) || !std.f64.is_finite(py) { continue }
+            if !p0_set {
+                x0 = px; y0 = py; p0_set = true
+            } else if !p1_set {
+                if px != x0 || py != y0 { x1 = px; y1 = py; p1_set = true }
+            } else if orient2d_exact(x0, y0, x1, y1, px, py) != 0.0 {
+                return false
+            }
+        }
+        return true
+    }
+    // Validate CCW convex hull: >= 3 distinct finite vertices enclosing every finite point in `coords`
+    let hlen: u64 = hull.len
+    if hlen < 3u64 || hlen > n { return false }
+    let hull_next: Vec<i32> = Vec.filled<i32>(n, -1i32)
+    let hnv: [i32] = hull_next.view_of_mut()
+    let hull_seen: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let hsv: [u8] = hull_seen.view_of_mut()
+    for hi in 0u64..hlen {
+        let u: u64 = hull[hi].to_u64()
+        let v: u64 = hull[if hi + 1u64 == hlen { 0u64 } else { hi + 1u64 }].to_u64()
+        if u >= n || v >= n || u == v || hnv[u] != -1i32 { return false }
+        let ux: f64 = coords[u * 2u64]; let uy: f64 = coords[u * 2u64 + 1u64]
+        let vx: f64 = coords[v * 2u64]; let vy: f64 = coords[v * 2u64 + 1u64]
+        if !std.f64.is_finite(ux) || !std.f64.is_finite(uy) || !std.f64.is_finite(vx) || !std.f64.is_finite(vy) { return false }
+        hnv[u] = v.to_i32()
+        for p in 0u64..n {
+            if p == u || p == v { continue }
+            let px: f64 = coords[p * 2u64]; let py: f64 = coords[p * 2u64 + 1u64]
+            if !std.f64.is_finite(px) || !std.f64.is_finite(py) { continue }
+            if orient2d_exact(ux, uy, vx, vy, px, py) < 0.0 { return false }
+        }
+    }
+    // Validate twin symmetry and 1-to-1 bijection between `-1` boundary halfedges and directed CCW hull edges
+    let bnd_edges: u64 = 0u64
+    for e in 0u64..he.len {
+        let e_next: u64 = if e % 3u64 == 2u64 { e - 2u64 } else { e + 1u64 }
+        let eu: u64 = tris[e].to_u64()
+        let ev: u64 = tris[e_next].to_u64()
+        if eu >= n || ev >= n { return false }
+        let twin: i32 = he[e]
+        if twin != -1i32 {
+            let tu: u64 = twin.to_u64()
+            if tu >= he.len || he[tu] != e.to_i32() { return false }
+            let t_next: u64 = if tu % 3u64 == 2u64 { tu - 2u64 } else { tu + 1u64 }
+            if tris[e] != tris[t_next] || tris[e_next] != tris[tu] { return false }
+        } else {
+            if hnv[eu] != ev.to_i32() || hsv[eu] != 0u8 { return false }
+            hsv[eu] = 1u8
+            bnd_edges += 1u64
+        }
+    }
+    if bnd_edges != hlen { return false }
+    // Validate every triangle is strictly CCW, empty-circle exact, and count covered vertices
+    let in_tris: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let itv: [u8] = in_tris.view_of_mut()
+    for t in 0u64..t_cnt {
+        let a: u64 = tris[t * 3u64].to_u64()
+        let b: u64 = tris[t * 3u64 + 1u64].to_u64()
+        let c: u64 = tris[t * 3u64 + 2u64].to_u64()
+        if a >= n || b >= n || c >= n || a == b || b == c || a == c { return false }
+        itv[a] = 1u8; itv[b] = 1u8; itv[c] = 1u8
+        let ax: f64 = coords[a * 2u64]; let ay: f64 = coords[a * 2u64 + 1u64]
+        let bx: f64 = coords[b * 2u64]; let by: f64 = coords[b * 2u64 + 1u64]
+        let cx: f64 = coords[c * 2u64]; let cy: f64 = coords[c * 2u64 + 1u64]
+        if orient2d_exact(ax, ay, bx, by, cx, cy) <= 0.0 { return false }
+        for p in 0u64..n {
+            if p == a || p == b || p == c { continue }
+            let px: f64 = coords[p * 2u64]; let py: f64 = coords[p * 2u64 + 1u64]
+            if !std.f64.is_finite(px) || !std.f64.is_finite(py) { continue }
+            if in_circle2d_exact(ax, ay, bx, by, cx, cy, px, py) > 0.0 { return false }
+        }
+    }
+    // Verify full vertex coverage (every unique finite point appears in `tris`) and Euler's formula `T == 2V - 2 - H`
+    let v_used: u64 = 0u64
+    for p in 0u64..n {
+        if itv[p] != 0u8 {
+            v_used += 1u64
+        } else {
+            let px: f64 = coords[p * 2u64]; let py: f64 = coords[p * 2u64 + 1u64]
+            if !std.f64.is_finite(px) || !std.f64.is_finite(py) { continue }
+            let has_dup: bool = for q in 0u64..n {
+                if itv[q] != 0u8 && coords[q * 2u64] == px && coords[q * 2u64 + 1u64] == py {
+                    break true
+                }
+            } else { false }
+            if !has_dup { return false }
+        }
+    }
+    v_used >= 3u64 && t_cnt == 2u64 * v_used - 2u64 - hlen
+}

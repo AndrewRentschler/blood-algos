@@ -1,0 +1,192 @@
+namespace ffi_spike
+
+/// Minimal FFI boundary probe (measures Bun -> Blood `(ptr, len)` call cost).
+@export("ba_noop_len")
+pub fn ba_noop_len(xs: [f64]) -> u64 { xs.len }
+
+/// Real trap-isolation probe: traps on `x == 0` so Bun can verify `blood_cdylib_last_trap() == 1` without crashing.
+@export("ba_trap_on_zero")
+pub fn ba_trap_on_zero(x: u64) -> u64 {
+    assert x != 0u64
+    x + 41u64
+}
+
+/// Builds a safe Blood `FlatRTree` from caller-owned flat `[x0, y0, x1, y1, ...]` and writes sorted leaf `indices` into `out_indices`.
+/// Requires `out_status.len >= 1`. Writes `1u32` into `out_status[0]` on success (including `count == 0`), or `0u32` on invalid box / short buffer.
+/// Returns `count` on success, or `0` on error.
+@export("ba_rtree_build_indices")
+pub fn ba_rtree_build_indices(coords: [f64], count: u64, node_size: u64, mut out_indices: [i32], mut out_status: [u32]) -> u64 {
+    if out_status.len == 0u64 { return 0u64 }
+    out_status[0u64] = 0u32
+    if out_indices.len < count { return 0u64 }
+    let tree = spatial.FlatRTree.build_from_flat(coords, count, node_size) catch { spatial.InvalidBox { .. } => return 0u64 }
+    let iv: [i32] = tree.indices_view()
+    for i in 0u64..count { out_indices[i] = iv[i] }
+    out_status[0u64] = 1u32
+    count
+}
+
+/// Writes `[total_nodes, num_levels]` for a `FlatRTree` of `count` boxes into `out_meta` (`len >= 2`).
+/// Returns `total_nodes` (or `0` if `out_meta.len < 2` or `count` exceeds `MAX_RTREE_ITEMS`).
+@export("ba_rtree_soa_layout")
+pub fn ba_rtree_soa_layout(count: u64, node_size: u64, mut out_meta: [u64]) -> u64 {
+    if out_meta.len < 2u64 { return 0u64 }
+    let (total, levels) = spatial.FlatRTree.soa_layout(count, node_size)
+    out_meta[0u64] = total
+    out_meta[1u64] = levels
+    total
+}
+
+/// Builds a `FlatRTree` once and exports its SoA buffers into caller-owned TypedArrays for zero-copy repeat queries.
+/// Requires `out_status.len >= 1`. Sets `out_status[0] = 1` on success (`0` on invalid box / short buffer) and returns `total_nodes`.
+@export("ba_rtree_build_soa")
+pub fn ba_rtree_build_soa(
+    coords: [f64],
+    count: u64,
+    node_size: u64,
+    mut out_bx0: [f64],
+    mut out_by0: [f64],
+    mut out_bx1: [f64],
+    mut out_by1: [f64],
+    mut out_indices: [i32],
+    mut out_bounds: [u64],
+    mut out_status: [u32],
+) -> u64 {
+    if out_status.len == 0u64 { return 0u64 }
+    out_status[0u64] = 0u32
+    let tree = spatial.FlatRTree.build_from_flat(coords, count, node_size) catch { spatial.InvalidBox { .. } => return 0u64 }
+    if !tree.export_soa(mut out_bx0, mut out_by0, mut out_bx1, mut out_by1, mut out_indices, mut out_bounds) {
+        return 0u64
+    }
+    out_status[0u64] = 1u32
+    tree.indices_view().len
+}
+
+/// Zero-copy kNN query batch over caller-owned exported SoA `FlatRTree` buffers (no tree rebuild, `caps: []`, zero unsafe).
+/// Requires `out_status.len >= 1`. Sets `out_status[0] = 1` on success (`0` on invalid SoA / short buffer / overflow).
+@export("ba_rtree_knn_soa")
+pub fn ba_rtree_knn_soa(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    count: u64,
+    node_size: u64,
+    queries: [f64],
+    q_count: u64,
+    k: u64,
+    max_dist: f64,
+    mut out_ids: [i32],
+    mut out_status: [u32],
+) -> u64 {
+    if out_status.len == 0u64 { return 0u64 }
+    out_status[0u64] = 0u32
+    let (total, ok) = spatial.query_knn_soa_batch(bx0, by0, bx1, by1, indices, bounds, count, node_size, queries, q_count, k, max_dist, mut out_ids)
+    if ok { out_status[0u64] = 1u32 }
+    total
+}
+
+/// Builds a `FlatRTree` once, executes `q_count` box queries (`[x0,y0,x1,y1,...]`), writes per-query match counts into `out_counts`.
+/// Requires `out_status.len >= 1`. Sets `out_status[0] = 1` on success (`0` on invalid box / short buffer / overflow) and returns `q_count`.
+@export("ba_rtree_search_counts")
+pub fn ba_rtree_search_counts(coords: [f64], count: u64, node_size: u64, queries: [f64], q_count: u64, mut out_counts: [u32], mut out_status: [u32]) -> u64 {
+    if out_status.len == 0u64 { return 0u64 }
+    out_status[0u64] = 0u32
+    if q_count > 0x3fff_ffff_ffff_ffffu64 || queries.len < q_count * 4u64 || out_counts.len < q_count { return 0u64 }
+    let tree = spatial.FlatRTree.build_from_flat(coords, count, node_size) catch { spatial.InvalidBox { .. } => return 0u64 }
+    if q_count == 0u64 {
+        out_status[0u64] = 1u32
+        return 0u64
+    }
+    let tmp: Vec<i32> = Vec.filled<i32>(count, 0i32)
+    let tv: [i32] = tmp.view_of_mut()
+    for qi in 0u64..q_count {
+        let p: u64 = qi * 4u64
+        out_counts[qi] = tree.search_into(queries[p], queries[p + 1u64], queries[p + 2u64], queries[p + 3u64], mut tv).to_u32()
+    }
+    out_status[0u64] = 1u32
+    q_count
+}
+
+/// Builds a `FlatRTree` once, executes `q_count` kNN queries (`[qx,qy,...]`), writes `k` IDs per query into `out_ids` (row-major `q_count * k`).
+/// Requires `out_status.len >= 1`. Sets `out_status[0] = 1` on success (`0` on invalid box / short buffer / overflow) and pads `-1` on error.
+@export("ba_rtree_knn_batch")
+pub fn ba_rtree_knn_batch(coords: [f64], count: u64, node_size: u64, queries: [f64], q_count: u64, k: u64, max_dist: f64, mut out_ids: [i32], mut out_status: [u32]) -> u64 {
+    if out_status.len == 0u64 { return 0u64 }
+    out_status[0u64] = 0u32
+    if k == 0u64 || q_count > 0x7fff_ffff_ffff_ffffu64 || q_count > (0xffff_ffff_ffff_ffffu64 / k) || queries.len < q_count * 2u64 || out_ids.len < q_count * k { return 0u64 }
+    let out_len: u64 = q_count * k
+    if !(max_dist >= 0.0) {
+        for i in 0u64..out_len { out_ids[i] = -1i32 }
+        return 0u64
+    }
+    let tree = spatial.FlatRTree.build_from_flat(coords, count, node_size) catch {
+        spatial.InvalidBox { .. } => {
+            for i in 0u64..out_len { out_ids[i] = -1i32 }
+            return 0u64
+        }
+    }
+    if q_count == 0u64 {
+        out_status[0u64] = 1u32
+        return 0u64
+    }
+    let k_eff: u64 = if k < count { k } else { count }
+    let row: Vec<i32> = Vec.filled<i32>(k_eff, -1i32)
+    let rv: [i32] = row.view_of_mut()
+    let total: u64 = 0u64
+    for qi in 0u64..q_count {
+        let qx: f64 = queries[qi * 2u64]
+        let qy: f64 = queries[qi * 2u64 + 1u64]
+        let got: u64 = tree.neighbors_into(qx, qy, max_dist, mut rv)
+        let base: u64 = qi * k
+        for j in 0u64..got { out_ids[base + j] = rv[j] }
+        for j in got..k { out_ids[base + j] = -1i32 }
+        total += got
+    }
+    out_status[0u64] = 1u32
+    total
+}
+
+/// Computes `HexFlowField` BFS distances for disc `radius` and writes `(2*radius+1)^2` row-major `(q, r)` distances (`-1` = unreachable) into `out_dists`.
+/// Requires `out_status.len >= 1`. Sets `out_status[0] = 1` on success (`0` on invalid radius / short buffer).
+@export("ba_hex_bfs_dists")
+pub fn ba_hex_bfs_dists(radius: i64, goal_qr: [i64], blocked: [u8], mut out_dists: [i64], mut out_status: [u32]) -> u64 {
+    if out_status.len == 0u64 { return 0u64 }
+    out_status[0u64] = 0u32
+    let f = search.HexFlowField.new(radius) catch { search.SearchError { .. } => return 0u64 }
+    let span: u64 = (radius * 2i64 + 1i64).to_u64()
+    if out_dists.len < span * span { return 0u64 }
+    let reached: u64 = f.compute_bfs(goal_qr, blocked) catch { search.SearchError { .. } => return 0u64 }
+    let wi: u64 = 0u64
+    for q in -radius..(radius + 1i64) {
+        for r in -radius..(radius + 1i64) {
+            out_dists[wi] = f.distance_at(q, r)
+            wi += 1u64
+        }
+    }
+    out_status[0u64] = 1u32
+    reached
+}
+
+/// Computes `HexFlowField` weighted RadixHeap Dijkstra distances for disc `radius` into `out_dists`.
+/// Requires `out_status.len >= 1`. Sets `out_status[0] = 1` on success (`0` on invalid radius / short buffer).
+@export("ba_hex_weighted_dists")
+pub fn ba_hex_weighted_dists(radius: i64, goal_qr: [i64], costs: [u32], mut out_dists: [i64], mut out_status: [u32]) -> u64 {
+    if out_status.len == 0u64 { return 0u64 }
+    out_status[0u64] = 0u32
+    let f = search.HexFlowField.new(radius) catch { search.SearchError { .. } => return 0u64 }
+    let span: u64 = (radius * 2i64 + 1i64).to_u64()
+    if out_dists.len < span * span { return 0u64 }
+    let settled: u64 = f.compute_weighted(goal_qr, costs) catch { search.SearchError { .. } => return 0u64 }
+    let wi: u64 = 0u64
+    for q in -radius..(radius + 1i64) {
+        for r in -radius..(radius + 1i64) {
+            out_dists[wi] = f.distance_at(q, r)
+            wi += 1u64
+        }
+    }
+    out_status[0u64] = 1u32
+    settled
+}

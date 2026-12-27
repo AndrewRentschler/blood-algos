@@ -1,0 +1,110 @@
+namespace core
+
+/// Deterministic `xoshiro128**` PRNG seeded via SplitMix32 (with Box-Muller Gaussian support).
+@derive(Copy)
+pub struct Prng {
+    priv s0: u32
+    priv s1: u32
+    priv s2: u32
+    priv s3: u32
+    priv has_spare: bool
+    priv spare: f64
+}
+
+const INV_U32: f64 = 2.3283064365386963e-10
+const TWO_PI: f64 = 6.28318530717958647692
+const MIN_SUBNORMAL: f64 = 4.9406564584124654e-324
+
+@overflow(wrap)
+priv fn split_mix_next(z: u32) -> (u32, u32) {
+    let nz: u32 = z + 0x9e37_79b9u32
+    let t: u32 = nz
+    t = (t ^ (t >> 16u32)) * 0x85eb_ca6bu32
+    t = (t ^ (t >> 13u32)) * 0xc2b2_ae35u32
+    (nz, t ^ (t >> 16u32))
+}
+
+@overflow(wrap)
+priv fn rotl32(x: u32, k: u32) -> u32 {
+    (x << k) | (x >> (32u32 - k))
+}
+
+priv fn clamp_strictly_below(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < hi { return v }
+    let mag: f64 = std.f64.abs(hi) * std.f64.EPSILON
+    let step: f64 = if mag > MIN_SUBNORMAL { mag } else { MIN_SUBNORMAL }
+    let cand: f64 = hi - step
+    if cand > lo { cand } else { lo }
+}
+
+pub fn Prng.new(seed: u32) -> Prng {
+    let (z0, s0) = split_mix_next(seed)
+    let (z1, s1) = split_mix_next(z0)
+    let (z2, s2) = split_mix_next(z1)
+    let (_z3, s3) = split_mix_next(z2)
+    Prng { s0, s1, s2, s3, has_spare: false, spare: 0.0 }
+}
+
+@overflow(wrap)
+pub fn Prng.next_u32(mut r: Prng) -> u32 {
+    let res: u32 = rotl32(r.s1 * 5u32, 7u32) * 9u32
+    let t: u32 = r.s1 << 9u32
+    r.s2 = r.s2 ^ r.s0
+    r.s3 = r.s3 ^ r.s1
+    r.s1 = r.s1 ^ r.s2
+    r.s0 = r.s0 ^ r.s3
+    r.s2 = r.s2 ^ t
+    r.s3 = rotl32(r.s3, 11u32)
+    res
+}
+
+pub fn Prng.next_float(mut r: Prng) -> f64 {
+    r.next_u32().to_f64() * INV_U32
+}
+
+pub fn Prng.next_range(mut r: Prng, lo: f64, hi: f64) -> f64 {
+    let u: f64 = r.next_float()
+    if lo >= hi { return lo }
+    let span: f64 = hi - lo
+    let v: f64 = if std.f64.is_finite(span) { lo + span * u } else { lo * (1.0 - u) + hi * u }
+    clamp_strictly_below(v, lo, hi)
+}
+
+pub fn Prng.next_int(mut r: Prng, bound: u32) -> u32 {
+    if bound <= 1u32 { return 0u32 }
+    let span: u64 = 0x1_0000_0000u64
+    let b: u64 = bound.to_u64()
+    let limit: u64 = span - (span % b)
+    loop () {
+        let v: u64 = r.next_u32().to_u64()
+        if v < limit { break (v % b).to_u32() }
+        continue()
+    }
+}
+
+pub fn Prng.next_gaussian(mut r: Prng, mean: f64, std_dev: f64) -> f64 {
+    if r.has_spare {
+        r.has_spare = false
+        return mean + r.spare * std_dev
+    }
+    let u_raw: f64 = r.next_float()
+    let u1: f64 = if u_raw > 1e-15 { u_raw } else { 1e-15 }
+    let u2: f64 = r.next_float() * TWO_PI
+    let mag: f64 = std.f64.sqrt(-2.0 * std.f64.ln(u1))
+    let (s, c) = std.f64.sin_cos(u2)
+    r.spare = mag * s
+    r.has_spare = true
+    mean + mag * c * std_dev
+}
+
+/// FNV-1a 64-bit mixing step shared across checksum parity harnesses.
+@inline @overflow(wrap)
+pub fn fnv_mix(h: u64, v: u64) -> u64 { (h ^ v) * 0x100000001b3u64 }
+
+/// Smallest power of two `>= v` (saturating at `2^63` for `v > 2^63`).
+@inline
+pub fn next_pow2_u64(v: u64) -> u64 {
+    if v <= 1u64 { return 1u64 }
+    if v > (1u64 << 63u64) { return 1u64 << 63u64 }
+    1u64 << (64u64 - std.u64.leading_zeros(v - 1u64))
+}

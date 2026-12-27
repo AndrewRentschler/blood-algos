@@ -1,0 +1,159 @@
+namespace spatial
+
+priv const MIN_SUBNORMAL: f64 = 4.9406564584124654e-324
+priv const HIDDEN_BIT: u64 = 0x0010_0000_0000_0000u64
+
+@inline
+pub fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Binary64 squared distance to closed rectangle `[min_x, min_y, max_x, max_y]`.
+/// Use `compare_box_distances` for exact ranking at numerical limits.
+@inline
+pub fn squared_box_dist_f64(boxes: [f64], qx: f64, qy: f64, id: u64) -> f64 {
+    let p: u64 = id * 4u64
+    let dx: f64 = qx - clamp_f64(qx, boxes[p], boxes[p + 2u64])
+    let dy: f64 = qy - clamp_f64(qy, boxes[p + 1u64], boxes[p + 3u64])
+    dx * dx + dy * dy
+}
+
+/// Exact integer multiple of `2^-1074` representing any finite IEEE-754 binary64.
+pub fn subnormal_units(value: f64) -> std.bigint.BigInt {
+    let raw: u64 = std.f64.to_bits(value)
+    let neg: bool = (raw >> 63u64) != 0u64
+    let exp: u64 = (raw >> 52u64) & 0x7ffu64
+    let frac: u64 = raw & (HIDDEN_BIT - 1u64)
+    let mag: std.bigint.BigInt = if exp == 0u64 {
+        std.bigint.BigInt.from_u64(frac)
+    } else {
+        std.bigint.BigInt.from_u64(HIDDEN_BIT | frac).shl(exp - 1u64)
+    }
+    if neg { mag.neg() } else { mag }
+}
+
+pub fn exact_square(boxes: [f64], qx: f64, qy: f64, id: u64) -> std.bigint.BigInt {
+    let p: u64 = id * 4u64
+    let cx: f64 = clamp_f64(qx, boxes[p], boxes[p + 2u64])
+    let cy: f64 = clamp_f64(qy, boxes[p + 1u64], boxes[p + 3u64])
+    let dx: std.bigint.BigInt = if cx == qx { std.bigint.BigInt.zero() } else { subnormal_units(cx).sub(subnormal_units(qx)) }
+    let dy: std.bigint.BigInt = if cy == qy { std.bigint.BigInt.zero() } else { subnormal_units(cy).sub(subnormal_units(qy)) }
+    let dx2: std.bigint.BigInt = dx.mul(dx)
+    let dy2: std.bigint.BigInt = dy.mul(dy)
+    dx2.add(dy2)
+}
+
+@inline
+priv fn separated_diff(a: f64, b: f64) -> f64 {
+    let diff: f64 = a - b
+    let m: f64 = if a > b { a } else { b }
+    let margin: f64 = 8.0 * std.f64.EPSILON * m + 8.0 * MIN_SUBNORMAL
+    if std.f64.abs(diff) > margin { diff } else { 0.0 }
+}
+
+/// Negative / zero / positive by exact squared Euclidean distance (no ID tie-break).
+pub fn compare_box_distances(boxes: [f64], qx: f64, qy: f64, a: u64, b: u64, a_score: f64, b_score: f64) -> i32 {
+    if a == b { return 0i32 }
+    let diff: f64 = separated_diff(a_score, b_score)
+    if diff < 0.0 { return -1i32 }
+    if diff > 0.0 { return 1i32 }
+    let left: std.bigint.BigInt = exact_square(boxes, qx, qy, a)
+    let right: std.bigint.BigInt = exact_square(boxes, qx, qy, b)
+    if left < right { -1i32 } else if left > right { 1i32 } else { 0i32 }
+}
+
+/// Exhaustive independent exact kNN oracle over finite ordered boxes in insertion-ID order.
+pub fn brute_knn_f64(boxes: [f64], qx: f64, qy: f64, k: u64, max_dist: f64) -> Vec<i32> {
+    let n: u64 = boxes.len / 4u64
+    let limit: u64 = if k < n { k } else { n }
+    let ids: Vec<i32> = Vec.new<i32>()
+    if limit == 0u64 || !(max_dist >= 0.0) || !std.f64.is_finite(qx) || !std.f64.is_finite(qy) {
+        return ids
+    }
+    let scores: Vec<f64> = Vec.new<f64>()
+    let radius_score: f64 = max_dist * max_dist
+    let has_radius: bool = std.f64.is_finite(max_dist)
+    let exact_radius: std.bigint.BigInt = if has_radius {
+        let ru: std.bigint.BigInt = subnormal_units(max_dist)
+        ru.mul(ru)
+    } else {
+        std.bigint.BigInt.zero()
+    }
+    let expansion: f64 = 1.0 + 16.0 * std.f64.EPSILON
+    let reject_above: f64 = radius_score * expansion + 16.0 * MIN_SUBNORMAL
+    for id in 0u64..n {
+        let score: f64 = squared_box_dist_f64(boxes, qx, qy, id)
+        if score > reject_above { continue }
+        if has_radius {
+            let gap: f64 = separated_diff(score, radius_score)
+            if gap > 0.0 { continue }
+            if gap == 0.0 && exact_square(boxes, qx, qy, id) > exact_radius { continue }
+        }
+        let slot: u64 = ids.len()
+        if slot == limit {
+            slot -= 1u64
+            if compare_box_distances(boxes, qx, qy, id, ids[slot].to_u64(), score, scores[slot]) >= 0i32 {
+                continue
+            }
+        } else {
+            ids.push(0i32)
+            scores.push(0.0)
+        }
+        while slot > 0u64 && compare_box_distances(boxes, qx, qy, id, ids[slot - 1u64].to_u64(), score, scores[slot - 1u64]) < 0i32 {
+            ids[slot] = ids[slot - 1u64]
+            scores[slot] = scores[slot - 1u64]
+            slot -= 1u64
+        }
+        ids[slot] = id.to_i32()
+        scores[slot] = score
+        if ids.len() == limit {
+            reject_above = scores[limit - 1u64] * expansion + 16.0 * MIN_SUBNORMAL
+        }
+    }
+    ids
+}
+
+/// Exact exhaustive rectangle search in ascending insertion-ID order.
+pub fn brute_search_f64(boxes: [f64], min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<i32> {
+    let out: Vec<i32> = Vec.new<i32>()
+    if !(min_x <= max_x && min_y <= max_y) { return out }
+    let n: u64 = boxes.len / 4u64
+    for id in 0u64..n {
+        let p: u64 = id * 4u64
+        if max_x >= boxes[p] && min_x <= boxes[p + 2u64] && max_y >= boxes[p + 1u64] && min_y <= boxes[p + 3u64] {
+            out.push(id.to_i32())
+        }
+    }
+    out
+}
+
+/// Check that `actual` is a valid top-k result matching `expected_ids` (allowing true exact-distance ties).
+pub fn verify_knn_result(boxes: [f64], qx: f64, qy: f64, max_dist: f64, k: u64, actual: [i32], expected: [i32]) -> bool {
+    if actual.len != expected.len { return false }
+    if actual.len > k { return false }
+    let n: u64 = boxes.len / 4u64
+    let seen: Vec<bool> = Vec.filled<bool>(n, false)
+    let has_radius: bool = std.f64.is_finite(max_dist)
+    let exact_radius: std.bigint.BigInt = if has_radius {
+        let ru: std.bigint.BigInt = subnormal_units(max_dist)
+        ru.mul(ru)
+    } else {
+        std.bigint.BigInt.zero()
+    }
+    for i in 0u64..actual.len {
+        let id_i32: i32 = actual[i]
+        if id_i32 < 0i32 { return false }
+        let id: u64 = id_i32.to_u64()
+        if id >= n || seen[id] { return false }
+        seen[id] = true
+        let score: f64 = squared_box_dist_f64(boxes, qx, qy, id)
+        if has_radius && exact_square(boxes, qx, qy, id) > exact_radius { return false }
+        let exp_id: u64 = expected[i].to_u64()
+        let exp_score: f64 = squared_box_dist_f64(boxes, qx, qy, exp_id)
+        // Must have exact same true squared distance as expected[i].
+        if compare_box_distances(boxes, qx, qy, id, exp_id, score, exp_score) != 0i32 {
+            return false
+        }
+    }
+    true
+}

@@ -1,0 +1,505 @@
+namespace verify_suite
+
+@derive(Show)
+priv struct GraphCase {
+    n: u64
+    offsets: Vec<u32>
+    targets: Vec<u32>
+    weights: Vec<f64>
+    src_edges: Vec<u32>
+    signed_weights: Vec<f64>
+}
+
+priv fn gen_graph_case(mut t: std.Tape) -> GraphCase {
+    let n: u64 = t.uint_span(2u64, 18u64)
+    let offsets: Vec<u32> = Vec.with_capacity<u32>(n + 1u64)
+    let targets: Vec<u32> = Vec.new<u32>()
+    let weights: Vec<f64> = Vec.new<f64>()
+    let signed_weights: Vec<f64> = Vec.new<f64>()
+    let src_edges: Vec<u32> = Vec.new<u32>()
+    offsets.push(0u32)
+    for u in 0u64..n {
+        let deg: u64 = t.uint_span(0u64, 4u64)
+        for _ in 0u64..deg {
+            let v: u64 = t.uint_span(0u64, n - 1u64)
+            let w: f64 = t.uint_span(0u64, 50u64).to_f64() * 0.5
+            let sw: f64 = t.int_span(-30i64, 50i64).to_f64() * 0.5
+            targets.push(v.to_u32())
+            weights.push(w)
+            signed_weights.push(sw)
+            src_edges.push(u.to_u32())
+        }
+        offsets.push(targets.len().to_u32())
+    }
+    GraphCase { n, offsets, targets, weights, src_edges, signed_weights }
+}
+
+priv fn bellman_ford_dist(g: GraphCase, source: u64) -> Vec<f64> {
+    let dist: Vec<f64> = Vec.filled<f64>(g.n, std.f64.INFINITY)
+    dist[source] = 0.0
+    for _ in 0u64..g.n {
+        let changed: bool = false
+        for u in 0u64..g.n {
+            let du: f64 = dist[u]
+            if !std.f64.is_finite(du) { continue }
+            let s: u64 = g.offsets[u].to_u64()
+            let e_end: u64 = g.offsets[u + 1u64].to_u64()
+            for e in s..e_end {
+                let v: u64 = g.targets[e].to_u64()
+                let nd: f64 = du + g.weights[e]
+                if nd < dist[v] {
+                    dist[v] = nd
+                    changed = true
+                }
+            }
+        }
+        if !changed { break }
+    }
+    dist
+}
+
+priv fn dijkstra_dist_and_parent_ok(g: GraphCase) -> bool {
+    let res = graph.dijkstra_csr(g.n, g.offsets.view_of(), g.targets.view_of(), g.weights.view_of(), 0u64, -1i64) catch { graph.GraphError { .. } => return false }
+    let d_ref = bellman_ford_dist(g, 0u64)
+    if res.dist != d_ref { return false }
+    // Verify parent reconstruction chain and exact edge relaxation on every reachable node
+    for v in 0u64..g.n {
+        if !std.f64.is_finite(res.dist[v]) {
+            if res.parent[v] != -1i32 { return false }
+            continue
+        }
+        if v == 0u64 {
+            if res.parent[v] != -1i32 { return false }
+            continue
+        }
+        let cur: u64 = v
+        let steps: u64 = 0u64
+        while cur != 0u64 {
+            let par: i32 = res.parent[cur]
+            if par < 0i32 || par.to_u64() >= g.n || steps >= g.n { return false }
+            let pu: u64 = par.to_u64()
+            let s: u64 = g.offsets[pu].to_u64()
+            let e_end: u64 = g.offsets[pu + 1u64].to_u64()
+            let matched: bool = false
+            for e in s..e_end {
+                if g.targets[e].to_u64() == cur && res.dist[pu] + g.weights[e] == res.dist[cur] {
+                    matched = true
+                    break
+                }
+            }
+            if !matched { return false }
+            cur = pu
+            steps += 1u64
+        }
+    }
+    true
+}
+
+priv fn prim_oracle_mst(n: u64, src: [u32], dst: [u32], w: [f64]) -> (u64, u64, f64) {
+    let used: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let comps: u64 = 0u64
+    let edges: u64 = 0u64
+    let total: f64 = 0.0
+    let m: u64 = src.len
+    for root in 0u64..n {
+        if used[root] == 1u8 { continue }
+        used[root] = 1u8
+        comps += 1u64
+        loop () {
+            let best_v: i64 = -1i64
+            let best_w: f64 = std.f64.INFINITY
+            for e in 0u64..m {
+                let a: u64 = src[e].to_u64()
+                let b: u64 = dst[e].to_u64()
+                let ew: f64 = w[e]
+                if a == b || a >= n || b >= n || !std.f64.is_finite(ew) { continue }
+                if used[a] == 1u8 && used[b] == 0u8 && ew < best_w { best_w = ew; best_v = b.to_i64() }
+                if used[b] == 1u8 && used[a] == 0u8 && ew < best_w { best_w = ew; best_v = a.to_i64() }
+            }
+            if best_v < 0i64 { break }
+            used[best_v.to_u64()] = 1u8
+            edges += 1u64
+            total += best_w
+            continue()
+        }
+    }
+    (comps, edges, total)
+}
+
+priv fn scc_matches_reachability(g: GraphCase) -> bool {
+    let n: u64 = g.n
+    let reach: Vec<u8> = Vec.filled<u8>(n * n, 0u8)
+    let rv: [u8] = reach.view_of_mut()
+    for i in 0u64..n { rv[i * n + i] = 1u8 }
+    for u in 0u64..n {
+        let s: u64 = g.offsets[u].to_u64()
+        let e_end: u64 = g.offsets[u + 1u64].to_u64()
+        for e in s..e_end { rv[u * n + g.targets[e].to_u64()] = 1u8 }
+    }
+    for k in 0u64..n {
+        for i in 0u64..n {
+            if rv[i * n + k] == 0u8 { continue }
+            for j in 0u64..n {
+                if rv[k * n + j] == 1u8 { rv[i * n + j] = 1u8 }
+            }
+        }
+    }
+    let res = graph.tarjan_scc_csr(n, g.offsets.view_of(), g.targets.view_of()) catch { graph.GraphError { .. } => return false }
+    let co: [i32] = res.component_of.view_of()
+    for i in 0u64..n {
+        for j in 0u64..n {
+            let mutual: bool = rv[i * n + j] == 1u8 && rv[j * n + i] == 1u8
+            if (co[i] == co[j]) != mutual { return false }
+            if rv[i * n + j] == 1u8 && co[i] != co[j] && co[j] >= co[i] { return false }
+        }
+    }
+    // Check topological_sort_csr agrees on acyclicity and edge ordering
+    let topo = graph.topological_sort_csr(n, g.offsets.view_of(), g.targets.view_of()) catch { graph.GraphError { .. } => return false }
+    let has_cycle: bool = false
+    for i in 0u64..n {
+        let s: u64 = g.offsets[i].to_u64()
+        let e_end: u64 = g.offsets[i + 1u64].to_u64()
+        for e in s..e_end {
+            let j: u64 = g.targets[e].to_u64()
+            if j == i || rv[j * n + i] == 1u8 { has_cycle = true }
+        }
+    }
+    if topo.is_dag == has_cycle { return false }
+    if topo.is_dag {
+        if topo.order.len() != n { return false }
+        let pos: Vec<u64> = Vec.filled<u64>(n, n)
+        for i in 0u64..n { pos[topo.order[i].to_u64()] = i }
+        for u in 0u64..n {
+            let s: u64 = g.offsets[u].to_u64()
+            let e_end: u64 = g.offsets[u + 1u64].to_u64()
+            for e in s..e_end {
+                let v: u64 = g.targets[e].to_u64()
+                if pos[u] >= pos[v] { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn union_find_ok(g: GraphCase) -> bool {
+    let n: u64 = g.n
+    let mat: Vec<u8> = Vec.filled<u8>(n * n, 0u8)
+    for i in 0u64..n { mat[i * n + i] = 1u8 }
+    let uf = graph.UnionFind.new(n)
+    for e in 0u64..g.src_edges.len() {
+        let a: u64 = g.src_edges[e].to_u64()
+        let b: u64 = g.targets[e].to_u64()
+        let before_uf: bool = uf.connected(a, b)
+        let before_m: bool = mat[a * n + b] == 1u8
+        if before_uf != before_m { return false }
+        let merged: bool = uf.union(a, b)
+        if merged == before_m { return false }
+        if merged {
+            for i in 0u64..n {
+                if mat[i * n + a] == 1u8 || mat[i * n + b] == 1u8 {
+                    for j in 0u64..n {
+                        if mat[a * n + j] == 1u8 || mat[b * n + j] == 1u8 {
+                            mat[i * n + j] = 1u8
+                            mat[j * n + i] = 1u8
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let comps: u64 = 0u64
+    let seen: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    for i in 0u64..n {
+        if seen[i] == 1u8 { continue }
+        comps += 1u64
+        for j in 0u64..n {
+            if mat[i * n + j] == 1u8 { seen[j] = 1u8 }
+        }
+    }
+    uf.count() == comps
+}
+
+test "verify.compare: Dijkstra (+parent), Tarjan SCC (+topo), Kruskal (signed weights vs Prim), UnionFind" {
+    verify.compare<GraphCase, bool>(
+        verify.TrialOptions { seed: 0x600d_0001u64, trials: 200u64, name: "dijkstra_parent_vs_bf" },
+        gen_graph_case,
+        dijkstra_dist_and_parent_ok,
+        |_| true,
+    )
+    verify.compare<GraphCase, bool>(
+        verify.TrialOptions { seed: 0x600d_0002u64, trials: 200u64, name: "scc_topo_vs_fw" },
+        gen_graph_case,
+        scc_matches_reachability,
+        |_| true,
+    )
+    verify.compare<GraphCase, bool>(
+        verify.TrialOptions { seed: 0x600d_0003u64, trials: 200u64, name: "kruskal_vs_prim_signed" },
+        gen_graph_case,
+        |g| {
+            let k = graph.kruskal_mst(g.n, g.src_edges.view_of(), g.targets.view_of(), g.signed_weights.view_of()) catch { graph.GraphError { .. } => return false }
+            let (pc, pe, pw) = prim_oracle_mst(g.n, g.src_edges.view_of(), g.targets.view_of(), g.signed_weights.view_of())
+            k.components == pc && k.edge_indices.len() == pe && k.total_weight == pw
+        },
+        |_| true,
+    )
+    verify.compare<GraphCase, bool>(
+        verify.TrialOptions { seed: 0x600d_0004u64, trials: 150u64, name: "uf_vs_matrix" },
+        gen_graph_case,
+        union_find_ok,
+        |_| true,
+    )
+}
+
+@derive(Show)
+priv struct MazeCase {
+    w: u64
+    h: u64
+    blocked: Vec<u8>
+}
+
+priv fn gen_maze_case(mut t: std.Tape) -> MazeCase {
+    let w: u64 = t.uint_span(4u64, 16u64)
+    let h: u64 = t.uint_span(4u64, 16u64)
+    let blocked: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    for i in 0u64..(w * h) {
+        if t.pick(4u64) == 0u64 { blocked[i] = 1u8 }
+    }
+    blocked[0u64] = 0u8
+    blocked[w * h - 1u64] = 0u8
+    MazeCase { w, h, blocked }
+}
+
+priv fn bfs_grid_dist(m: MazeCase) -> u64 {
+    let n: u64 = m.w * m.h
+    let dist: Vec<i32> = Vec.filled<i32>(n, -1i32)
+    let q: Vec<u64> = Vec.with_capacity<u64>(n)
+    dist[0u64] = 0i32
+    q.push(0u64)
+    let head: u64 = 0u64
+    while head < q.len() {
+        let u: u64 = q[head]
+        head += 1u64
+        if u == n - 1u64 { return (dist[u] + 1i32).to_u64() }
+        let x: u64 = u % m.w
+        let y: u64 = u / m.w
+        if x + 1u64 < m.w && m.blocked[u + 1u64] == 0u8 && dist[u + 1u64] < 0i32 { dist[u + 1u64] = dist[u] + 1i32; q.push(u + 1u64) }
+        if x > 0u64 && m.blocked[u - 1u64] == 0u8 && dist[u - 1u64] < 0i32 { dist[u - 1u64] = dist[u] + 1i32; q.push(u - 1u64) }
+        if y + 1u64 < m.h && m.blocked[u + m.w] == 0u8 && dist[u + m.w] < 0i32 { dist[u + m.w] = dist[u] + 1i32; q.push(u + m.w) }
+        if y > 0u64 && m.blocked[u - m.w] == 0u8 && dist[u - m.w] < 0i32 { dist[u - m.w] = dist[u] + 1i32; q.push(u - m.w) }
+    }
+    0u64
+}
+
+priv fn octile_dijkstra_oracle(m: MazeCase) -> u32 {
+    let n: u64 = m.w * m.h
+    let dist: Vec<u32> = Vec.filled<u32>(n, 0xffff_ffffu32)
+    let used: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    dist[0u64] = 0u32
+    let dxs: [i64; 8] = [1i64, -1i64, 0i64, 0i64, 1i64, 1i64, -1i64, -1i64]
+    let dys: [i64; 8] = [0i64, 0i64, 1i64, -1i64, 1i64, -1i64, 1i64, -1i64]
+    let costs: [u32; 8] = [10u32, 10u32, 10u32, 10u32, 14u32, 14u32, 14u32, 14u32]
+    for _ in 0u64..n {
+        let best_u: i64 = -1i64
+        let best_d: u32 = 0xffff_ffffu32
+        for i in 0u64..n {
+            if used[i] == 0u8 && dist[i] < best_d { best_d = dist[i]; best_u = i.to_i64() }
+        }
+        if best_u < 0i64 || best_u.to_u64() == n - 1u64 { break }
+        let u: u64 = best_u.to_u64()
+        used[u] = 1u8
+        let ux: i64 = (u % m.w).to_i64()
+        let uy: i64 = (u / m.w).to_i64()
+        for di in 0u64..8u64 {
+            let nx: i64 = ux + dxs[di]
+            let ny: i64 = uy + dys[di]
+            if nx < 0i64 || ny < 0i64 || nx >= m.w.to_i64() || ny >= m.h.to_i64() { continue }
+            let v: u64 = ny.to_u64() * m.w + nx.to_u64()
+            if m.blocked[v] != 0u8 { continue }
+            let nd: u32 = best_d + costs[di]
+            if nd < dist[v] { dist[v] = nd }
+        }
+    }
+    dist[n - 1u64]
+}
+
+priv fn octile_path_valid(m: MazeCase, out: [i32], expected_cost: u32) -> bool {
+    let goal: i32 = (m.w * m.h - 1u64).to_i32()
+    if expected_cost == 0xffff_ffffu32 { return true }
+    if out[0u64] != 0i32 { return false }
+    let sum: u32 = 0u32
+    let idx: u64 = 0u64
+    while out[idx] != goal {
+        if idx + 1u64 >= m.w * m.h { return false }
+        let a: u64 = out[idx].to_u64()
+        let b: u64 = out[idx + 1u64].to_u64()
+        if b >= m.w * m.h || m.blocked[b] != 0u8 { return false }
+        let dx: i64 = (b % m.w).to_i64() - (a % m.w).to_i64()
+        let dy: i64 = (b / m.w).to_i64() - (a / m.w).to_i64()
+        let adx: i64 = if dx < 0i64 { -dx } else { dx }
+        let ady: i64 = if dy < 0i64 { -dy } else { dy }
+        if adx > 1i64 || ady > 1i64 || (adx == 0i64 && ady == 0i64) { return false }
+        sum += if adx == 1i64 && ady == 1i64 { 14u32 } else { 10u32 }
+        idx += 1u64
+    }
+    sum == expected_cost
+}
+
+@derive(Show)
+priv struct FloatVecCase {
+    vals: Vec<f64>
+}
+
+priv fn gen_float_vec(mut t: std.Tape) -> FloatVecCase {
+    let n: u64 = t.uint_span(0u64, 128u64)
+    let vals: Vec<f64> = Vec.with_capacity<f64>(n)
+    for _ in 0u64..n {
+        let pick: u64 = t.pick(6u64)
+        if pick == 0u64 { vals.push(-0.0) }
+        else if pick == 1u64 { vals.push(0.0) }
+        else if pick == 2u64 { vals.push(std.f64.from_bits(1u64)) }
+        else if pick == 3u64 { vals.push(-std.f64.from_bits(1u64)) }
+        else { vals.push(t.int_span(-1000i64, 1000i64).to_f64() * 0.125) }
+    }
+    FloatVecCase { vals }
+}
+
+priv fn radix_f64_ok(c: FloatVecCase) -> bool {
+    let n: u64 = c.vals.len()
+    let perm: Vec<i32> = core.radix_sort_f64_perm(c.vals.view_of(), n)
+    if perm.len() != n { return false }
+    let seen: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    for i in 0u64..n {
+        let id: i32 = perm[i]
+        if id < 0i32 || id.to_u64() >= n || seen[id.to_u64()] != 0u8 { return false }
+        seen[id.to_u64()] = 1u8
+        if i > 0u64 && c.vals[perm[i - 1u64].to_u64()] > c.vals[id.to_u64()] { return false }
+    }
+    true
+}
+
+@derive(Show)
+priv struct HexCase {
+    rad: i64
+    blocked: Vec<u8>
+    costs: Vec<u32>
+}
+
+priv fn gen_hex_case(mut t: std.Tape) -> HexCase {
+    let rad: i64 = t.uint_span(1u64, 6u64).to_i64()
+    let span: u64 = (rad * 2i64 + 1i64).to_u64()
+    let stride: u64 = 1u64
+    while stride < span { stride <<= 1u64 }
+    let sz: u64 = stride * span
+    let blocked: Vec<u8> = Vec.filled<u8>(sz, 0u8)
+    let costs: Vec<u32> = Vec.filled<u32>(sz, 1u32)
+    for i in 0u64..sz {
+        if t.pick(5u64) == 0u64 { blocked[i] = 1u8; costs[i] = 0u32 }
+    }
+    HexCase { rad, blocked, costs }
+}
+
+priv fn brute_hex_bfs(rad: i64, blocked: [u8]) -> Vec<i64> {
+    let span: u64 = (rad * 2i64 + 1i64).to_u64()
+    let stride: u64 = 1u64
+    while stride < span { stride <<= 1u64 }
+    let grid_n: u64 = span * span
+    let dist: Vec<i64> = Vec.filled<i64>(grid_n, -1i64)
+    let dv: [i64] = dist.view_of_mut()
+    let q_q: Vec<i64> = Vec.with_capacity<i64>(grid_n)
+    let q_r: Vec<i64> = Vec.with_capacity<i64>(grid_n)
+    let b0: u64 = rad.to_u64() * stride + rad.to_u64()
+    if b0 < blocked.len && blocked[b0] == 0u8 {
+        dv[rad.to_u64() * span + rad.to_u64()] = 0i64
+        q_q.push(0i64); q_r.push(0i64)
+    }
+    let dq: [i64; 6] = [1i64, -1i64, 0i64, 0i64, 1i64, -1i64]
+    let dr: [i64; 6] = [0i64, 0i64, 1i64, -1i64, -1i64, 1i64]
+    let head: u64 = 0u64
+    while head < q_q.len() {
+        let cq: i64 = q_q[head]; let cr: i64 = q_r[head]
+        head += 1u64
+        let cd: i64 = dv[(cr + rad).to_u64() * span + (cq + rad).to_u64()]
+        for d in 0u64..6u64 {
+            let nq: i64 = cq + dq[d]; let nr: i64 = cr + dr[d]; let ns: i64 = nq + nr
+            let aq: i64 = if nq < 0i64 { -nq } else { nq }
+            let ar: i64 = if nr < 0i64 { -nr } else { nr }
+            let as_: i64 = if ns < 0i64 { -ns } else { ns }
+            if aq > rad || ar > rad || as_ > rad { continue }
+            let bi: u64 = (nr + rad).to_u64() * stride + (nq + rad).to_u64()
+            if bi >= blocked.len || blocked[bi] != 0u8 { continue }
+            let gi: u64 = (nr + rad).to_u64() * span + (nq + rad).to_u64()
+            if dv[gi] < 0i64 {
+                dv[gi] = cd + 1i64
+                q_q.push(nq); q_r.push(nr)
+            }
+        }
+    }
+    dist
+}
+
+priv fn hex_bfs_matches_weighted(c: HexCase) -> bool {
+    let f = search.HexFlowField.new(c.rad) catch { search.SearchError { .. } => return false }
+    let goals: Vec<i64> = [0i64, 0i64]
+    let exp: Vec<i64> = brute_hex_bfs(c.rad, c.blocked.view_of())
+    let exp_reach: u64 = 0u64
+    let span: u64 = (c.rad * 2i64 + 1i64).to_u64()
+    for i in 0u64..exp.len() { if exp[i] >= 0i64 { exp_reach += 1u64 } }
+    let n1: u64 = f.compute_bfs(goals.view_of(), c.blocked.view_of()) catch { search.SearchError { .. } => return false }
+    if n1 != exp_reach { return false }
+    for q in -c.rad..(c.rad + 1i64) {
+        for r in -c.rad..(c.rad + 1i64) {
+            let gi: u64 = (r + c.rad).to_u64() * span + (q + c.rad).to_u64()
+            if f.distance_at(q, r) != exp[gi] { return false }
+        }
+    }
+    let n2: u64 = f.compute_weighted(goals.view_of(), c.costs.view_of()) catch { search.SearchError { .. } => return false }
+    if n2 != exp_reach { return false }
+    for q in -c.rad..(c.rad + 1i64) {
+        for r in -c.rad..(c.rad + 1i64) {
+            let gi: u64 = (r + c.rad).to_u64() * span + (q + c.rad).to_u64()
+            if f.distance_at(q, r) != exp[gi] { return false }
+        }
+    }
+    true
+}
+
+test "verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f64_perm" {
+    verify.compare<MazeCase, bool>(
+        verify.TrialOptions { seed: 0x5ea2_0001u64, trials: 200u64, name: "astar_vs_bfs" },
+        gen_maze_case,
+        |m| {
+            let a = search.GridAStar.new(m.w, m.h)
+            let out_r: Vec<i32> = Vec.filled<i32>(m.w * m.h, 0i32)
+            let out_h: Vec<i32> = Vec.filled<i32>(m.w * m.h, 0i32)
+            let lr: u64 = a.find_4_radix(m.blocked.view_of(), 0u64, 0u64, m.w - 1u64, m.h - 1u64, mut out_r.view_of_mut())
+            let lh: u64 = a.find_4_heap(m.blocked.view_of(), 0u64, 0u64, m.w - 1u64, m.h - 1u64, mut out_h.view_of_mut())
+            let exp: u64 = bfs_grid_dist(m)
+            lr == exp && lh == exp
+        },
+        |_| true,
+    )
+    verify.compare<MazeCase, bool>(
+        verify.TrialOptions { seed: 0x5ea2_0002u64, trials: 150u64, name: "astar8_octile_path_vs_dijkstra" },
+        gen_maze_case,
+        |m| {
+            let a = search.GridAStar.new(m.w, m.h)
+            let out8: Vec<i32> = Vec.filled<i32>(m.w * m.h, -1i32)
+            let got: u32 = a.find_8_octile(m.blocked.view_of(), 0u64, 0u64, m.w - 1u64, m.h - 1u64, mut out8.view_of_mut())
+            let exp: u32 = octile_dijkstra_oracle(m)
+            got == exp && octile_path_valid(m, out8.view_of(), exp)
+        },
+        |_| true,
+    )
+    verify.compare<FloatVecCase, bool>(
+        verify.TrialOptions { seed: 0x5ea2_0003u64, trials: 200u64, name: "radix_sort_f64_perm" },
+        gen_float_vec,
+        radix_f64_ok,
+        |_| true,
+    )
+    verify.compare<HexCase, bool>(
+        verify.TrialOptions { seed: 0x5ea2_0004u64, trials: 200u64, name: "hex_bfs_and_weighted_vs_oracle" },
+        gen_hex_case,
+        hex_bfs_matches_weighted,
+        |_| true,
+    )
+}

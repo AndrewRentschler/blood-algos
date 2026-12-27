@@ -1,0 +1,59 @@
+namespace bench_rtree_par
+
+priv fn parse_dist(s: str) -> spatial.Distribution {
+    if s == "line" { return .Line }
+    if s == "clustered" { return .Clustered }
+    if s == "grid" { return .Grid }
+    .Uniform
+}
+
+priv fn bench_dist(dist: spatial.Distribution, dist_s: str, n: u64, reps: u64)
+    needs { std.tasks.Tasks, std.sys.Stdio }
+    fails { std.sys.IoError, spatial.InvalidBox }
+{
+    let boxes: Vec<f64> = spatial.make_boxes_f64(n, dist, spatial.DATA_SEED)
+    let bv: [f64] = boxes.view_of()
+    let w = spatial_par.build_from_flat_par(bv, n, spatial.DEFAULT_NODE_SIZE)?
+    let chk: u64 = core.fnv_mix(0xcbf29ce484222325u64, n)
+    let idx_v: [i32] = w.indices_view()
+    for i in 0u64..n { chk = core.fnv_mix(chk, idx_v[i].to_u32().to_u64()) }
+    let samples: Vec<u64> = Vec.with_capacity<u64>(reps)
+    let sink: u64 = 0u64
+    for _ in 0u64..reps {
+        let t0: u64 = std.perf.now_ns()
+        let t = spatial_par.build_from_flat_par(bv, n, spatial.DEFAULT_NODE_SIZE)?
+        samples.push(std.perf.now_ns() - t0)
+        sink = core.fnv_mix(sink, t.indices_view()[n / 2u64].to_u32().to_u64())
+    }
+    samples.sort()
+    let p50: u64 = samples[reps / 2u64]
+    let p95: u64 = samples[((reps - 1u64) * 95u64) / 100u64]
+    let p99: u64 = samples[((reps - 1u64) * 99u64) / 100u64]
+    std.sys.Stdio.write_out("{\"lang\":\"blood-par\",\"mode\":\"build\",\"dist\":\"$dist_s\",\"n\":$n,\"reps\":$reps,\"median_ns\":$p50,\"p95_ns\":$p95,\"p99_ns\":$p99,\"checksum\":$chk,\"sink\":$sink}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemStdio } {
+        try {
+            let args: Vec<str> = std.os.args()
+            let dist_s: str = "uniform"
+            let reps: u64 = 1u64
+            let n: u64 = 1_000_000u64
+            let i: u64 = 0u64
+            while i + 1u64 < args.len() {
+                if args[i] == "--dist" { dist_s = args[i + 1u64] }
+                else if args[i] == "--reps" { reps = std.num.parse_u64(args[i + 1u64])? }
+                else if args[i] == "--n" { n = std.num.parse_u64(args[i + 1u64])? }
+                i += 2u64
+            }
+            if reps == 0u64 { reps = 1u64 }
+            bench_dist(parse_dist(dist_s), dist_s, n, reps)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => 1u8
+            std.Malformed { .. } => 2u8
+            std.Overflow { .. } => 3u8
+            spatial.InvalidBox { .. } => 4u8
+        }
+    }
+}

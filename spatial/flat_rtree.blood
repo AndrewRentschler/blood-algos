@@ -1,0 +1,1491 @@
+// Kernel: FlatRTree uses SoA box columns, 32-bit Hilbert packing, and dual-heap 4-ary kNN with zero steady-state allocations.
+// Reference: spatial/oracle.blood#brute_knn_f64
+// Test: verify_suite/rtree_verify_tests.blood#verify.compare differential fuzzing on FlatRTree (node_size=4 & 16, -0.0, search_into, neighbors_into, collides)
+namespace spatial
+
+/// Safe zero-`unsafe` Blood `FlatRTree` with SoA box columns (`bx0`, `by0`, `bx1`, `by1`).
+/// Node-indexed `level_bounds` eliminates `× 4` / `>> 2` shifts in hot traversal loops; each
+/// 16-child node keeps all 16 `min_x` (and all 16 `max_x`) values in one 128-byte cache line.
+/// Uses per-component `std.f64.is_finite()` checks (fixing the upstream `isFinite(x + y)` defect).
+pub struct FlatRTree {
+    pub num_items: u64
+    pub node_size: u64
+    priv bx0: Vec<f64>
+    priv by0: Vec<f64>
+    priv bx1: Vec<f64>
+    priv by1: Vec<f64>
+    priv indices: Vec<i32>
+    priv level_bounds: Vec<u64>
+    priv min_x: f64
+    priv min_y: f64
+    priv max_x: f64
+    priv max_y: f64
+    priv queue: Vec<u64>
+    priv knn_pos: Vec<u64>
+    priv knn_dist: Vec<f64>
+    priv knn_lvl: Vec<u8>
+    priv k_dist: Vec<f64>
+    priv k_id: Vec<i32>
+    priv heap: core.NumericMinHeap
+    priv k_heap: core.NumericMinHeap
+}
+
+@derive(Copy, Eq, Show)
+pub struct InvalidBox {}
+
+priv const MAX_RTREE_ITEMS: u64 = 0x3fff_ffffu64
+
+@inline
+priv fn clamp_node_size(count: u64, node_size_arg: u64) -> u64 {
+    let ns: u64 = if node_size_arg < 2u64 { 2u64 } else { node_size_arg }
+    let cap: u64 = if count < 2u64 { 2u64 } else { count }
+    if ns > cap { cap } else { ns }
+}
+
+priv fn compute_level_bounds(num_items: u64, node_size: u64) -> (Vec<u64>, u64) {
+    let bounds: Vec<u64> = Vec.new<u64>()
+    let eff: u64 = if num_items == 0u64 { 1u64 } else { num_items }
+    bounds.push(eff)
+    let n: u64 = eff
+    let total: u64 = eff
+    while n > 1u64 {
+        n = (n - 1u64) / node_size + 1u64
+        total += n
+        bounds.push(total)
+    }
+    (bounds, total)
+}
+
+priv fn pow_u64(base: u64, exp: u64) -> u64 {
+    let out: u64 = 1u64
+    for _ in 0u64..exp { out *= base }
+    out
+}
+
+@inline
+priv fn select_min_to_target(mut pos: [u64], mut dist: [f64], mut lvl: [u8], start: u64, target: u64) {
+    let best: u64 = target
+    let best_val: f64 = dist[target]
+    for i in start..target {
+        let d: f64 = dist[i]
+        if d < best_val {
+            best_val = d
+            best = i
+        }
+    }
+    if best != target {
+        let tp: u64 = pos[best]
+        let td: f64 = dist[best]
+        let tl: u8 = lvl[best]
+        pos[best] = pos[target]
+        dist[best] = dist[target]
+        lvl[best] = lvl[target]
+        pos[target] = tp
+        dist[target] = td
+        lvl[target] = tl
+    }
+}
+
+@inline(always)
+priv fn axis_d(lo: f64, hi: f64, q: f64) -> f64 {
+    let d0: f64 = lo - q
+    let d1: f64 = q - hi
+    let d: f64 = if d0 > d1 { d0 } else { d1 }
+    if d > 0.0 { d } else { 0.0 }
+}
+
+/// Build a static packed 32-bit Hilbert R-tree directly from flat `[min_x, min_y, max_x, max_y, ...]`.
+/// Fails with `InvalidBox` if any individual coordinate is non-finite, `x0 > x1`, `y0 > y1`, or `coords.len < count * 4`.
+pub fn FlatRTree.build_from_flat(coords: [f64], count: u64, node_size_arg: u64) -> FlatRTree fails { InvalidBox } {
+    build_from_flat_m(coords, count, node_size_arg, 0u8)?
+}
+
+/// Package-private build entry for real mutation testing (`0u8` = production, `1u8` = `is_finite(x+y)`, `2u8` = allow reversed box).
+priv fn build_from_flat_m(coords: [f64], count: u64, node_size_arg: u64, mut_mode: u8) -> FlatRTree fails { InvalidBox } {
+    if count > MAX_RTREE_ITEMS || coords.len < count * 4u64 { fail InvalidBox {} }
+    let node_size: u64 = clamp_node_size(count, node_size_arg)
+    let (level_bounds, total_nodes) = compute_level_bounds(count, node_size)
+    let stack_cap: u64 = level_bounds.len() * node_size + 4u64
+    let bx0: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let by0: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let bx1: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let by1: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
+    let indices: Vec<i32> = Vec.filled<i32>(total_nodes, 0i32)
+
+    let tree = FlatRTree {
+        num_items: count,
+        node_size,
+        bx0,
+        by0,
+        bx1,
+        by1,
+        indices,
+        level_bounds,
+        min_x: std.f64.INFINITY,
+        min_y: std.f64.INFINITY,
+        max_x: std.f64.NEG_INFINITY,
+        max_y: std.f64.NEG_INFINITY,
+        queue: Vec.filled<u64>(stack_cap * 2u64, 0u64),
+        knn_pos: Vec.filled<u64>(stack_cap, 0u64),
+        knn_lvl: Vec.filled<u8>(stack_cap, 0u8),
+        knn_dist: Vec.filled<f64>(stack_cap, 0.0),
+        k_dist: Vec.filled<f64>(32u64, 0.0),
+        k_id: Vec.filled<i32>(32u64, 0i32),
+        heap: core.NumericMinHeap.new(if count < 256u64 { if count < 16u64 { 16u64 } else { count } } else { 256u64 }),
+        k_heap: core.NumericMinHeap.new(if count < 128u64 { if count < 16u64 { 16u64 } else { count } } else { 128u64 }),
+    }
+    if count == 0u64 { return tree }
+
+    let min_x: f64 = std.f64.INFINITY
+    let min_y: f64 = std.f64.INFINITY
+    let max_x: f64 = std.f64.NEG_INFINITY
+    let max_y: f64 = std.f64.NEG_INFINITY
+    for i in 0u64..count {
+        let p: u64 = i * 4u64
+        let x0: f64 = coords[p]
+        let y0: f64 = coords[p + 1u64]
+        let x1: f64 = coords[p + 2u64]
+        let y1: f64 = coords[p + 3u64]
+        if mut_mode == 1u8 {
+            if !std.f64.is_finite(x0 + y0 + x1 + y1) { fail InvalidBox {} }
+        } else if mut_mode == 2u8 {
+            if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) || !std.f64.is_finite(x1) || !std.f64.is_finite(y1) {
+                fail InvalidBox {}
+            }
+        } else if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) || !std.f64.is_finite(x1) || !std.f64.is_finite(y1) || x0 > x1 || y0 > y1 {
+            fail InvalidBox {}
+        }
+        if x0 < min_x { min_x = x0 }
+        if y0 < min_y { min_y = y0 }
+        if x1 > max_x { max_x = x1 }
+        if y1 > max_y { max_y = y1 }
+    }
+    tree.min_x = min_x
+    tree.min_y = min_y
+    tree.max_x = max_x
+    tree.max_y = max_y
+
+    if count <= node_size {
+        let x0_out: [f64] = tree.bx0.view_of_mut()
+        let y0_out: [f64] = tree.by0.view_of_mut()
+        let x1_out: [f64] = tree.bx1.view_of_mut()
+        let y1_out: [f64] = tree.by1.view_of_mut()
+        let ix_out: [i32] = tree.indices.view_of_mut()
+        for i in 0u64..count {
+            let p: u64 = i * 4u64
+            ix_out[i] = i.to_i32()
+            x0_out[i] = coords[p]
+            y0_out[i] = coords[p + 1u64]
+            x1_out[i] = coords[p + 2u64]
+            y1_out[i] = coords[p + 3u64]
+        }
+        if count > 1u64 {
+            x0_out[count] = min_x
+            y0_out[count] = min_y
+            x1_out[count] = max_x
+            y1_out[count] = max_y
+            ix_out[count] = 0i32
+        }
+        return tree
+    }
+
+    let perm: Vec<i32> = compute_hilbert32_perm(coords, count, min_x, min_y, max_x, max_y)
+    let pv: [i32] = perm.view_of()
+    let ix_out: [i32] = tree.indices.view_of_mut()
+    let x0_out: [f64] = tree.bx0.view_of_mut()
+    let y0_out: [f64] = tree.by0.view_of_mut()
+    let x1_out: [f64] = tree.bx1.view_of_mut()
+    let y1_out: [f64] = tree.by1.view_of_mut()
+    for i in 0u64..count {
+        let id: i32 = pv[i]
+        ix_out[i] = id
+        let src: u64 = id.to_u64() * 4u64
+        x0_out[i] = coords[src]
+        y0_out[i] = coords[src + 1u64]
+        x1_out[i] = coords[src + 2u64]
+        y1_out[i] = coords[src + 3u64]
+    }
+    tree.build_levels()
+    tree
+}
+
+/// Build a `FlatRTree` from pre-sorted leaf SoA columns (`len >= total_nodes`, leaves populated in `[0..count)`).
+/// Validates column lengths and bounds, transfers ownership with zero copy, and builds internal tree levels in place.
+pub fn FlatRTree.build_from_sorted_soa(
+    move bx0: Vec<f64>,
+    move by0: Vec<f64>,
+    move bx1: Vec<f64>,
+    move by1: Vec<f64>,
+    move indices: Vec<i32>,
+    count: u64,
+    node_size_arg: u64,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+) -> FlatRTree fails { InvalidBox } {
+    if count > MAX_RTREE_ITEMS { fail InvalidBox {} }
+    if count > 0u64 && (!std.f64.is_finite(min_x) || !std.f64.is_finite(min_y) || !std.f64.is_finite(max_x) || !std.f64.is_finite(max_y) || min_x > max_x || min_y > max_y) {
+        fail InvalidBox {}
+    }
+    let node_size: u64 = clamp_node_size(count, node_size_arg)
+    let (level_bounds, total_nodes) = compute_level_bounds(count, node_size)
+    if bx0.len() < total_nodes || by0.len() < total_nodes || bx1.len() < total_nodes || by1.len() < total_nodes || indices.len() < total_nodes {
+        fail InvalidBox {}
+    }
+    if count > 0u64 {
+        let x0_v: [f64] = bx0.view_of()
+        let y0_v: [f64] = by0.view_of()
+        let x1_v: [f64] = bx1.view_of()
+        let y1_v: [f64] = by1.view_of()
+        let ix_v: [i32] = indices.view_of()
+        for i in 0u64..count {
+            let x0: f64 = x0_v[i]; let y0: f64 = y0_v[i]
+            let x1: f64 = x1_v[i]; let y1: f64 = y1_v[i]
+            let id: i32 = ix_v[i]
+            if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) || !std.f64.is_finite(x1) || !std.f64.is_finite(y1)
+                || x0 > x1 || y0 > y1 || x0 < min_x || y0 < min_y || x1 > max_x || y1 > max_y
+                || id < 0i32 || id.to_u64() >= count
+            {
+                fail InvalidBox {}
+            }
+        }
+    }
+    let stack_cap: u64 = level_bounds.len() * node_size + 4u64
+    let tree = FlatRTree {
+        num_items: count,
+        node_size,
+        bx0,
+        by0,
+        bx1,
+        by1,
+        indices,
+        level_bounds,
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        queue: Vec.filled<u64>(stack_cap * 2u64, 0u64),
+        knn_pos: Vec.filled<u64>(stack_cap, 0u64),
+        knn_lvl: Vec.filled<u8>(stack_cap, 0u8),
+        knn_dist: Vec.filled<f64>(stack_cap, 0.0),
+        k_dist: Vec.filled<f64>(32u64, 0.0),
+        k_id: Vec.filled<i32>(32u64, 0i32),
+        heap: core.NumericMinHeap.new(if count < 256u64 { if count < 16u64 { 16u64 } else { count } } else { 256u64 }),
+        k_heap: core.NumericMinHeap.new(if count < 128u64 { if count < 16u64 { 16u64 } else { count } } else { 128u64 }),
+    }
+    if count > 0u64 { tree.build_levels() }
+    tree
+}
+
+/// Quantizes a non-negative Hilbert coordinate delta to `[0, 65535]`.
+/// Handles subnormal spans where `inv = 65535.0 / span` overflows to `+INFINITY`:
+/// `d == 0.0` (where `0.0 * INFINITY` is `NaN`) maps to `0`, and `d * inv >= 65535.0` (incl. `+INFINITY`) maps to `65535`.
+@inline
+pub fn quantize_hilbert32_axis(d: f64, inv: f64) -> u32 {
+    if !(d > 0.0) { return 0u32 }
+    let v: f64 = d * inv
+    if v >= 65535.0 { return 65535u32 }
+    if !(v > 0.0) { return 0u32 }
+    v.to_u32()
+}
+
+priv fn compute_hilbert32_perm(coords: [f64], count: u64, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<i32>
+    requires coords.len >= count * 4u64
+{
+    let values: Vec<u32> = Vec.filled<u32>(count, 0u32)
+    let raw_sx: f64 = max_x - min_x
+    let raw_sy: f64 = max_y - min_y
+    let half_x: bool = !std.f64.is_finite(raw_sx)
+    let half_y: bool = !std.f64.is_finite(raw_sy)
+    let span_x: f64 = if half_x { max_x * 0.5 - min_x * 0.5 } else { raw_sx }
+    let span_y: f64 = if half_y { max_y * 0.5 - min_y * 0.5 } else { raw_sy }
+    let inv_w: f64 = if span_x > 0.0 && std.f64.is_finite(span_x) { 65535.0 / span_x } else { 0.0 }
+    let inv_h: f64 = if span_y > 0.0 && std.f64.is_finite(span_y) { 65535.0 / span_y } else { 0.0 }
+    let min_xh: f64 = min_x * 0.5
+    let min_yh: f64 = min_y * 0.5
+    for i in 0u64..count {
+        let p: u64 = i * 4u64
+        let cx: f64 = coords[p] * 0.5 + coords[p + 2u64] * 0.5
+        let cy: f64 = coords[p + 1u64] * 0.5 + coords[p + 3u64] * 0.5
+        let dx_f: f64 = if half_x { cx * 0.5 - min_xh } else { cx - min_x }
+        let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
+        let hx: u32 = quantize_hilbert32_axis(dx_f, inv_w)
+        let hy: u32 = quantize_hilbert32_axis(dy_f, inv_h)
+        values[i] = core.hilbert_xy32(hx, hy)
+    }
+    core.radix_sort_u32_perm(values.view_of(), count)
+}
+
+@overflow(wrap)
+priv fn FlatRTree.build_levels(mut t: FlatRTree) {
+    let step: u64 = t.node_size
+    let read_pos: u64 = 0u64
+    let write_pos: u64 = t.num_items
+    let bounds: [u64] = t.level_bounds.view_of()
+    let bx0: [f64] = t.bx0.view_of_mut()
+    let by0: [f64] = t.by0.view_of_mut()
+    let bx1: [f64] = t.bx1.view_of_mut()
+    let by1: [f64] = t.by1.view_of_mut()
+    let ix: [i32] = t.indices.view_of_mut()
+    let total: u64 = bx0.len
+    if by0.len < total || bx1.len < total || by1.len < total || ix.len < total || bounds.len == 0u64 { return }
+    let num_levels: u64 = bounds.len
+    for level in 0u64..(num_levels - 1u64) {
+        let raw_end_pos: u64 = bounds[level]
+        let end_pos: u64 = if raw_end_pos < total { raw_end_pos } else { total }
+        while read_pos < end_pos && write_pos < total {
+            let node_start: u64 = read_pos
+            let cand_end: u64 = node_start + step
+            let limit: u64 = if cand_end < end_pos { cand_end } else { end_pos }
+            let x0: f64 = std.f64.INFINITY
+            let y0: f64 = std.f64.INFINITY
+            let x1: f64 = std.f64.NEG_INFINITY
+            let y1: f64 = std.f64.NEG_INFINITY
+            for pos in node_start..limit {
+                if bx0[pos] < x0 { x0 = bx0[pos] }
+                if by0[pos] < y0 { y0 = by0[pos] }
+                if bx1[pos] > x1 { x1 = bx1[pos] }
+                if by1[pos] > y1 { y1 = by1[pos] }
+            }
+            bx0[write_pos] = x0
+            by0[write_pos] = y0
+            bx1[write_pos] = x1
+            by1[write_pos] = y1
+            ix[write_pos] = node_start.to_i32()
+            read_pos = limit
+            write_pos += 1u64
+        }
+    }
+}
+
+/// Untimed flat copy for diagnostics (packing leaf-group counter).
+pub fn FlatRTree.boxes_packed(t: FlatRTree) -> Vec<f64> {
+    let n: u64 = t.bx0.len()
+    let out: Vec<f64> = Vec.with_capacity<f64>(n * 4u64)
+    for i in 0u64..n {
+        out.push(t.bx0[i])
+        out.push(t.by0[i])
+        out.push(t.bx1[i])
+        out.push(t.by1[i])
+    }
+    out
+}
+
+/// Return `(total_nodes, num_levels)` required to store an exported SoA `FlatRTree` for `count` boxes.
+/// Returns `(0, 0)` if `count > MAX_RTREE_ITEMS` (`0x3fff_ffff`).
+pub fn FlatRTree.soa_layout(count: u64, node_size_arg: u64) -> (u64, u64) {
+    if count > MAX_RTREE_ITEMS { return (0u64, 0u64) }
+    let node_size: u64 = clamp_node_size(count, node_size_arg)
+    let (bounds, total) = compute_level_bounds(count, node_size)
+    (total, bounds.len())
+}
+
+/// Export built SoA columns (`bx0..by1`, `indices`, `level_bounds`) into caller-owned slices
+/// (for zero-copy external/FFI query reuse without global state or unsafe code).
+pub fn FlatRTree.export_soa(
+    t: FlatRTree,
+    mut out_bx0: [f64],
+    mut out_by0: [f64],
+    mut out_bx1: [f64],
+    mut out_by1: [f64],
+    mut out_indices: [i32],
+    mut out_bounds: [u64],
+) -> bool {
+    let total: u64 = t.bx0.len()
+    let nl: u64 = t.level_bounds.len()
+    if out_bx0.len < total || out_by0.len < total || out_bx1.len < total || out_by1.len < total || out_indices.len < total || out_bounds.len < nl {
+        return false
+    }
+    let bx0: [f64] = t.bx0.view_of()
+    let by0: [f64] = t.by0.view_of()
+    let bx1: [f64] = t.bx1.view_of()
+    let by1: [f64] = t.by1.view_of()
+    let idx: [i32] = t.indices.view_of()
+    let bnd: [u64] = t.level_bounds.view_of()
+    assert by0.len == total && bx1.len == total && by1.len == total && idx.len == total
+    for i in 0u64..total {
+        out_bx0[i] = bx0[i]
+        out_by0[i] = by0[i]
+        out_bx1[i] = bx1[i]
+        out_by1[i] = by1[i]
+        out_indices[i] = idx[i]
+    }
+    for l in 0u64..nl { out_bounds[l] = bnd[l] }
+    true
+}
+
+pub fn FlatRTree.indices_view(t: FlatRTree) -> [i32] { t.indices.view_of() }
+
+pub fn FlatRTree.search(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64) -> Vec<i32> {
+    search_m(mut t, q_min_x, q_min_y, q_max_x, q_max_y, 0u8)
+}
+
+/// Package-private range search entry for real mutation testing (`0u8` = production, `3u8` = drop last matched leaf item).
+priv fn search_m(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64, mut_mode: u8) -> Vec<i32> {
+    let out: Vec<i32> = Vec.new<i32>()
+    if t.num_items == 0u64 || !(q_min_x <= q_max_x && q_min_y <= q_max_y) { return out }
+    let bx0: [f64] = t.bx0.view_of()
+    let by0: [f64] = t.by0.view_of()
+    let bx1: [f64] = t.bx1.view_of()
+    let by1: [f64] = t.by1.view_of()
+    let indices: [i32] = t.indices.view_of()
+    let bounds: [u64] = t.level_bounds.view_of()
+    let queue: [u64] = t.queue.view_of_mut()
+    let top: u64 = bounds.len - 1u64
+    let q_top: u64 = 2u64
+    queue[0u64] = bounds[top] - 1u64
+    queue[1u64] = top
+    while q_top > 0u64 {
+        q_top -= 1u64
+        let level: u64 = queue[q_top]
+        q_top -= 1u64
+        let node_pos: u64 = queue[q_top]
+        let raw_end: u64 = node_pos + t.node_size
+        let end: u64 = if raw_end < bounds[level] { raw_end } else { bounds[level] }
+        if level == 0u64 {
+            for pos in node_pos..end {
+                if q_max_x >= bx0[pos] && q_min_x <= bx1[pos] && q_max_y >= by0[pos] && q_min_y <= by1[pos] {
+                    if mut_mode == 3u8 && pos + 1u64 == end { continue }
+                    out.push(indices[pos])
+                }
+            }
+            continue
+        }
+        for pos in node_pos..end {
+            let x0: f64 = bx0[pos]
+            let x1: f64 = bx1[pos]
+            if q_max_x < x0 || q_min_x > x1 { continue }
+            let y0: f64 = by0[pos]
+            let y1: f64 = by1[pos]
+            if q_max_y < y0 || q_min_y > y1 { continue }
+            let id: u64 = indices[pos].to_u64()
+            if q_min_x <= x0 && q_max_x >= x1 && q_min_y <= y0 && q_max_y >= y1 {
+                let total: u64 = bx0.len
+                let leaf_end: u64 = if t.num_items < total { t.num_items } else { total }
+                let leaf_start: u64 = id
+                let l: u64 = level - 1u64
+                while l > 0u64 && leaf_start < total {
+                    leaf_start = indices[leaf_start].to_u64()
+                    l -= 1u64
+                }
+                if leaf_start < leaf_end {
+                    let span_end: u64 = leaf_start + pow_u64(t.node_size, level)
+                    let max_leaves: u64 = if span_end < leaf_end { span_end } else { leaf_end }
+                    for idx in leaf_start..max_leaves {
+                        if mut_mode == 3u8 && idx + 1u64 == max_leaves { continue }
+                        out.push(indices[idx])
+                    }
+                }
+                continue
+            }
+            queue[q_top] = id
+            queue[q_top + 1u64] = level - 1u64
+            q_top += 2u64
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn search_into_slices(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size: u64,
+    q_min_x: f64,
+    q_min_y: f64,
+    q_max_x: f64,
+    q_max_y: f64,
+    mut queue: [u64],
+    mut out: [i32],
+) -> u64 {
+    let out_cap: u64 = out.len
+    if num_items == 0u64 || out_cap == 0u64 || !(q_min_x <= q_max_x && q_min_y <= q_max_y) { return 0u64 }
+    let total: u64 = bx0.len
+    assert bounds.len > 0u64 && by0.len == total && bx1.len == total && by1.len == total && indices.len == total && queue.len >= 2u64
+    let leaf_end: u64 = if num_items < total { num_items } else { total }
+    let top: u64 = bounds.len - 1u64
+    let out_count: u64 = 0u64
+    let q_top: u64 = 2u64
+    queue[0u64] = bounds[top] - 1u64
+    queue[1u64] = top
+    while q_top > 0u64 && out_count < out_cap {
+        q_top -= 1u64
+        let level: u64 = queue[q_top]
+        q_top -= 1u64
+        let node_pos: u64 = queue[q_top]
+        let raw_end: u64 = node_pos + node_size
+        let b_lim: u64 = bounds[level]
+        let lim: u64 = if b_lim < total { b_lim } else { total }
+        let end: u64 = if raw_end < lim { raw_end } else { lim }
+        if level == 0u64 {
+            let pos: u64 = node_pos
+            while pos < end && out_count < out_cap {
+                if q_max_x >= bx0[pos] && q_min_x <= bx1[pos] && q_max_y >= by0[pos] && q_min_y <= by1[pos] {
+                    out[out_count] = indices[pos]
+                    out_count += 1u64
+                }
+                pos += 1u64
+            }
+            continue
+        }
+        let pos: u64 = node_pos
+        while pos < end && out_count < out_cap {
+            let x0: f64 = bx0[pos]
+            let x1: f64 = bx1[pos]
+            if q_max_x < x0 || q_min_x > x1 {
+                pos += 1u64
+                continue
+            }
+            let y0: f64 = by0[pos]
+            let y1: f64 = by1[pos]
+            if q_max_y < y0 || q_min_y > y1 {
+                pos += 1u64
+                continue
+            }
+            let id: u64 = indices[pos].to_u64()
+            if q_min_x <= x0 && q_max_x >= x1 && q_min_y <= y0 && q_max_y >= y1 {
+                let leaf_start: u64 = id
+                let l: u64 = level - 1u64
+                while l > 0u64 && leaf_start < total {
+                    leaf_start = indices[leaf_start].to_u64()
+                    l -= 1u64
+                }
+                if leaf_start < leaf_end {
+                    let span_end: u64 = leaf_start + pow_u64(node_size, level)
+                    let capped_n: u64 = if span_end < leaf_end { span_end } else { leaf_end }
+                    let rem: u64 = out_cap - out_count
+                    let max_leaves: u64 = if rem >= capped_n - leaf_start { capped_n } else { leaf_start + rem }
+                    for idx in leaf_start..max_leaves {
+                        out[out_count] = indices[idx]
+                        out_count += 1u64
+                    }
+                }
+                pos += 1u64
+                continue
+            }
+            queue[q_top] = id
+            queue[q_top + 1u64] = level - 1u64
+            q_top += 2u64
+            pos += 1u64
+        }
+    }
+    out_count
+}
+
+/// Zero-allocation box query writing matching item IDs into `out`. Returns match count.
+pub fn FlatRTree.search_into(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64, mut out: [i32]) -> u64 {
+    search_into_slices(
+        t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+        t.indices.view_of(), t.level_bounds.view_of(),
+        t.num_items, t.node_size,
+        q_min_x, q_min_y, q_max_x, q_max_y,
+        mut t.queue.view_of_mut(), mut out,
+    )
+}
+
+@overflow(wrap)
+pub fn FlatRTree.collides(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64) -> bool {
+    if t.num_items == 0u64 || !(q_min_x <= q_max_x && q_min_y <= q_max_y) { return false }
+    let bx0: [f64] = t.bx0.view_of()
+    let by0: [f64] = t.by0.view_of()
+    let bx1: [f64] = t.bx1.view_of()
+    let by1: [f64] = t.by1.view_of()
+    let indices: [i32] = t.indices.view_of()
+    let bounds: [u64] = t.level_bounds.view_of()
+    let total: u64 = bx0.len
+    assert bounds.len > 0u64 && by0.len == total && bx1.len == total && by1.len == total && indices.len == total
+    let queue: [u64] = t.queue.view_of_mut()
+    assert queue.len >= 2u64
+    let top: u64 = bounds.len - 1u64
+    let q_top: u64 = 2u64
+    queue[0u64] = bounds[top] - 1u64
+    queue[1u64] = top
+    while q_top > 0u64 {
+        q_top -= 1u64
+        let level: u64 = queue[q_top]
+        q_top -= 1u64
+        let node_pos: u64 = queue[q_top]
+        let raw_end: u64 = node_pos + t.node_size
+        let b_lim: u64 = bounds[level]
+        let lim: u64 = if b_lim < total { b_lim } else { total }
+        let end: u64 = if raw_end < lim { raw_end } else { lim }
+        for pos in node_pos..end {
+            let x0: f64 = bx0[pos]
+            let x1: f64 = bx1[pos]
+            if q_max_x >= x0 && q_min_x <= x1 {
+                let y0: f64 = by0[pos]
+                let y1: f64 = by1[pos]
+                if q_max_y >= y0 && q_min_y <= y1 {
+                    if level == 0u64 || (q_min_x <= x0 && q_max_x >= x1 && q_min_y <= y0 && q_max_y >= y1) {
+                        return true
+                    }
+                    queue[q_top] = indices[pos].to_u64()
+                    queue[q_top + 1u64] = level - 1u64
+                    q_top += 2u64
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Zero-allocation kNN writing nearest item IDs into `out`. Returns count written.
+pub fn FlatRTree.neighbors_into(mut t: FlatRTree, qx: f64, qy: f64, max_dist: f64, mut out: [i32]) -> u64 {
+    neighbors_into_m(mut t, qx, qy, max_dist, mut out, 0u8)
+}
+
+@inline
+priv fn needs_exact_infinite(qx: f64, qy: f64, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
+    let ax0: f64 = std.f64.abs(qx); let ay0: f64 = std.f64.abs(qy)
+    let ax1: f64 = std.f64.abs(min_x); let ax2: f64 = std.f64.abs(max_x)
+    let ay1: f64 = std.f64.abs(min_y); let ay2: f64 = std.f64.abs(max_y)
+    let mx0: f64 = if ax0 > ay0 { ax0 } else { ay0 }
+    let mx1: f64 = if ax1 > ax2 { ax1 } else { ax2 }
+    let my1: f64 = if ay1 > ay2 { ay1 } else { ay2 }
+    let m01: f64 = if mx0 > mx1 { mx0 } else { mx1 }
+    let max_abs: f64 = if m01 > my1 { m01 } else { my1 }
+    if max_abs <= 1e150 {
+        let sx0: f64 = std.f64.abs(qx - min_x)
+        let sx1: f64 = std.f64.abs(qx - max_x)
+        let sy0: f64 = std.f64.abs(qy - min_y)
+        let sy1: f64 = std.f64.abs(qy - max_y)
+        let sx: f64 = if sx0 > sx1 { sx0 } else { sx1 }
+        let sy: f64 = if sy0 > sy1 { sy0 } else { sy1 }
+        let span: f64 = if sx > sy { sx } else { sy }
+        return span > 0.0 && span < 1e-150
+    }
+    let qxh: f64 = qx * 0.5; let qyh: f64 = qy * 0.5
+    let sx0: f64 = std.f64.abs(qxh - min_x * 0.5)
+    let sx1: f64 = std.f64.abs(qxh - max_x * 0.5)
+    let sy0: f64 = std.f64.abs(qyh - min_y * 0.5)
+    let sy1: f64 = std.f64.abs(qyh - max_y * 0.5)
+    let shx: f64 = if sx0 > sx1 { sx0 } else { sx1 }
+    let shy: f64 = if sy0 > sy1 { sy0 } else { sy1 }
+    let sh: f64 = if shx > shy { shx } else { shy }
+    sh > 1e150 || (sh > 0.0 && sh < 1e-150)
+}
+
+/// Package-private kNN entry for real mutation testing (`0u8` = production, `4u8` = inverted knn1 tie-break, `5u8` = skip exact underflow/overflow guard, `6u8` = skip exact max_dist==0.0 path).
+priv fn neighbors_into_m(mut t: FlatRTree, qx: f64, qy: f64, max_dist: f64, mut out: [i32], mut_mode: u8) -> u64 {
+    let out_cap: u64 = out.len
+    if t.num_items == 0u64 || !std.f64.is_finite(qx) || !std.f64.is_finite(qy) || out_cap == 0u64 || !(max_dist >= 0.0) {
+        return 0u64
+    }
+    if mut_mode != 6u8 && max_dist == 0.0 {
+        return t.search_into(qx, qy, qx, qy, mut out)
+    }
+    let limit: u64 = if out_cap < t.num_items { out_cap } else { t.num_items }
+    let max_d2: f64 = max_dist * max_dist
+    // Guard against both overflow (> 1e154) and subnormal precision loss (< MIN_NORMAL = 2^-1022, i.e. max_dist < ~1.49e-154).
+    // When max_dist == INFINITY and tree coordinates are extreme (< 1e-150 or > 1e150 up to ±f64::MAX), use exact overflow/underflow-free L2.
+    if mut_mode != 5u8 && max_dist > 0.0 && (max_d2 < 2.2250738585072014e-308 || (std.f64.is_finite(max_dist) && max_d2 > 1e307)) {
+        return t.neighbors_exact_into(qx, qy, max_dist, limit, mut out)
+    }
+    if mut_mode != 5u8 && !std.f64.is_finite(max_dist) && needs_exact_infinite(qx, qy, t.min_x, t.min_y, t.max_x, t.max_y) {
+        return t.neighbors_exact_into(qx, qy, max_dist, limit, mut out)
+    }
+    if limit == 1u64 {
+        let (got, needs_exact) = t.run_knn1_m(qx, qy, max_d2, mut out, mut_mode)
+        if needs_exact { return t.neighbors_exact_into(qx, qy, max_dist, limit, mut out) }
+        return got
+    }
+    if limit <= 32u64 {
+        let (got, needs_exact) = t.run_knn_small(qx, qy, max_d2, limit, mut out)
+        if needs_exact { return t.neighbors_exact_into(qx, qy, max_dist, limit, mut out) }
+        return got
+    }
+    let (got, needs_exact) = t.run_knn_heap(qx, qy, max_d2, limit, mut out)
+    if needs_exact { return t.neighbors_exact_into(qx, qy, max_dist, limit, mut out) }
+    got
+}
+
+@inline
+priv fn exact_l2(dx: f64, dy: f64) -> f64 {
+    let hi: f64 = if dx > dy { dx } else { dy }
+    if hi == 0.0 { return 0.0 }
+    let lo: f64 = if dx > dy { dy } else { dx }
+    let r: f64 = lo / hi
+    hi * std.f64.sqrt(1.0 + r * r)
+}
+
+@inline
+priv fn exact_box_dist(x0: f64, y0: f64, x1: f64, y1: f64, qx: f64, qy: f64) -> f64 {
+    let dx: f64 = axis_d(x0, x1, qx)
+    let dy: f64 = axis_d(y0, y1, qy)
+    if dx < 1e307 && dy < 1e307 {
+        return exact_l2(dx, dy)
+    }
+    let dq: f64 = exact_l2(axis_d(x0 * 0.25, x1 * 0.25, qx * 0.25), axis_d(y0 * 0.25, y1 * 0.25, qy * 0.25))
+    if dq <= std.f64.MAX * 0.25 { dq * 4.0 } else { std.f64.INFINITY }
+}
+
+@inline
+priv fn up_box_dist(x0: f64, y0: f64, x1: f64, y1: f64, qx: f64, qy: f64) -> f64 {
+    let lim: f64 = std.f64.from_bits(0x1ff0_0000_0000_0000u64) // 2^-512
+    let dx: f64 = axis_d(x0, x1, qx)
+    let dy: f64 = axis_d(y0, y1, qy)
+    if dx >= lim || dy >= lim { return std.f64.INFINITY }
+    let scale: f64 = std.f64.from_bits(0x5ff0_0000_0000_0000u64) // 2^512
+    let du: f64 = exact_l2(dx * scale, dy * scale)
+    if du >= 1.0 { std.f64.INFINITY } else { du }
+}
+
+@inline
+priv fn quarter_box_dist(x0: f64, y0: f64, x1: f64, y1: f64, qx: f64, qy: f64) -> f64 {
+    exact_l2(axis_d(x0 * 0.25, x1 * 0.25, qx * 0.25), axis_d(y0 * 0.25, y1 * 0.25, qy * 0.25))
+}
+
+@cold @overflow(wrap)
+priv fn knn_exact_band(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size: u64,
+    qx: f64,
+    qy: f64,
+    band: u8,
+    max_d_init: f64,
+    rem: u64,
+    write_off: u64,
+    mut heap: core.NumericMinHeap,
+    mut k_heap: core.NumericMinHeap,
+    mut out: [i32],
+) -> u64 {
+    let leaf_end: u64 = num_items
+    let step: u64 = node_size
+    let max_d: f64 = max_d_init
+    let k_count: u64 = 0u64
+    let num_levels: u64 = bounds.len
+    heap.clear()
+    k_heap.clear()
+    let node_pos: u64 = bounds[num_levels - 1u64] - 1u64
+    let lvl1_bound: u64 = if num_levels > 1u64 { bounds[1u64] } else { leaf_end }
+    let total: u64 = bx0.len
+    loop () {
+        if node_pos >= total { break }
+        if node_pos < leaf_end || num_levels == 1u64 {
+            let start_p: u64 = if num_levels == 1u64 { 0u64 } else { node_pos }
+            let raw_end: u64 = if num_levels == 1u64 { leaf_end } else { node_pos + step }
+            let end: u64 = if raw_end < leaf_end { raw_end } else { leaf_end }
+            for pos in start_p..end {
+                let x0: f64 = bx0[pos]; let y0: f64 = by0[pos]; let x1: f64 = bx1[pos]; let y1: f64 = by1[pos]
+                let d: f64 = if band == 0u8 {
+                    up_box_dist(x0, y0, x1, y1, qx, qy)
+                } else if band == 1u8 {
+                    if up_box_dist(x0, y0, x1, y1, qx, qy) < 1.0 { continue }
+                    exact_box_dist(x0, y0, x1, y1, qx, qy)
+                } else {
+                    if std.f64.is_finite(exact_box_dist(x0, y0, x1, y1, qx, qy)) { continue }
+                    quarter_box_dist(x0, y0, x1, y1, qx, qy)
+                }
+                if d <= max_d && (k_count < rem || d < max_d) {
+                    let id: i32 = indices[pos]
+                    if k_count >= rem {
+                        k_heap.replace_top(id, -d)
+                        max_d = -k_heap.peek_priority()
+                    } else {
+                        k_heap.push_finite(id, -d)
+                        k_count += 1u64
+                        if k_count >= rem { max_d = -k_heap.peek_priority() }
+                    }
+                }
+            }
+            if num_levels == 1u64 { break }
+        } else {
+            let bound: u64 = lvl1_bound
+            if node_pos >= lvl1_bound {
+                bound = bounds[num_levels - 1u64]
+                for i in 2u64..num_levels {
+                    if node_pos < bounds[i] { bound = bounds[i]; break }
+                }
+            }
+            let raw_end: u64 = node_pos + step
+            let end: u64 = if raw_end < bound { raw_end } else { bound }
+            for pos in node_pos..end {
+                let x0: f64 = bx0[pos]; let y0: f64 = by0[pos]; let x1: f64 = bx1[pos]; let y1: f64 = by1[pos]
+                let d: f64 = if band == 0u8 {
+                    up_box_dist(x0, y0, x1, y1, qx, qy)
+                } else if band == 1u8 {
+                    exact_box_dist(x0, y0, x1, y1, qx, qy)
+                } else {
+                    quarter_box_dist(x0, y0, x1, y1, qx, qy)
+                }
+                if d <= max_d && (k_count < rem || d < max_d) {
+                    heap.push_finite(indices[pos], d)
+                }
+            }
+        }
+        if heap.size() == 0u64 { break }
+        let next_dist: f64 = heap.peek_priority()
+        if next_dist > max_d || (k_count >= rem && next_dist >= max_d) { break }
+        node_pos = heap.pop_key().to_u64()
+        continue()
+    }
+    let wi: u64 = k_count
+    while wi > 0u64 {
+        wi -= 1u64
+        out[write_off + wi] = k_heap.pop_key()
+    }
+    k_count
+}
+
+/// Exact 53-bit overflow/underflow-free L2 kNN path over SoA slices across the full IEEE-754 `f64` range (`[MIN_SUBNORMAL, 2*sqrt(2)*f64::MAX]`):
+/// Band 0 (`[0, 2^-512)`) scales by `2^512` so `MIN_SUBNORMAL` retains full 53-bit precision (`sqrt(2)*2^-1074 > 2^-1074`),
+/// Band 1 (`[2^-512, f64::MAX]`) uses unscaled normal `exact_box_dist`, and Band 2 (`> f64::MAX`) orders the overflow tail quarter-scaled.
+@cold
+priv fn knn_exact_slices(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size: u64,
+    qx: f64,
+    qy: f64,
+    max_dist: f64,
+    cap: u64,
+    mut heap: core.NumericMinHeap,
+    mut k_heap: core.NumericMinHeap,
+    mut out: [i32],
+) -> u64 {
+    let lim: f64 = std.f64.from_bits(0x1ff0_0000_0000_0000u64) // 2^-512
+    let scale: f64 = std.f64.from_bits(0x5ff0_0000_0000_0000u64) // 2^512
+    let max_du: f64 = if max_dist < lim { max_dist * scale } else { 1.0 }
+    let got: u64 = knn_exact_band(bx0, by0, bx1, by1, indices, bounds, num_items, node_size, qx, qy, 0u8, max_du, cap, 0u64, mut heap, mut k_heap, mut out)
+    if max_dist < lim || got >= cap { return got }
+    let max_d1: f64 = if std.f64.is_finite(max_dist) { max_dist } else { std.f64.MAX }
+    got += knn_exact_band(bx0, by0, bx1, by1, indices, bounds, num_items, node_size, qx, qy, 1u8, max_d1, cap - got, got, mut heap, mut k_heap, mut out)
+    if std.f64.is_finite(max_dist) || got >= cap { return got }
+    got + knn_exact_band(bx0, by0, bx1, by1, indices, bounds, num_items, node_size, qx, qy, 2u8, std.f64.MAX, cap - got, got, mut heap, mut k_heap, mut out)
+}
+
+@cold
+priv fn FlatRTree.neighbors_exact_into(mut t: FlatRTree, qx: f64, qy: f64, max_dist: f64, cap: u64, mut out: [i32]) -> u64 {
+    knn_exact_slices(
+        t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+        t.indices.view_of(), t.level_bounds.view_of(),
+        t.num_items, t.node_size, qx, qy, max_dist, cap,
+        mut t.heap, mut t.k_heap, mut out,
+    )
+}
+
+pub fn FlatRTree.neighbors(mut t: FlatRTree, qx: f64, qy: f64, k: u64, max_dist: f64) -> Vec<i32> {
+    let limit: u64 = if k < t.num_items { k } else { t.num_items }
+    let out: Vec<i32> = Vec.filled<i32>(limit, 0i32)
+    let got: u64 = t.neighbors_into(qx, qy, max_dist, mut out.view_of_mut())
+    out.truncate(got)
+    out
+}
+
+@inline(always) @overflow(wrap)
+priv fn knn1_slices_m(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size: u64,
+    qx: f64,
+    qy: f64,
+    max_d2_init: f64,
+    mut k_pos: [u64],
+    mut k_dst: [f64],
+    mut k_lvl: [u8],
+    mut out: [i32],
+    mut_mode: u8,
+) -> (u64, bool) {
+    let total: u64 = bx0.len
+    if out.len == 0u64 { return (0u64, false) }
+    assert bounds.len > 0u64 && by0.len == total && bx1.len == total && by1.len == total && indices.len == total
+    let leaf_end: u64 = if num_items < total { num_items } else { total }
+    let top_level: u64 = bounds.len - 1u64
+    let max_d2: f64 = max_d2_init
+    let nearest: i32 = -1i32
+    let win_pos: u64 = 0u64
+    if top_level == 0u64 {
+        for pos in 0u64..leaf_end {
+            let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+            let dx2: f64 = dx * dx
+            if dx2 > max_d2 || (nearest >= 0i32 && dx2 >= max_d2) { continue }
+            let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+            let d2: f64 = dx2 + dy * dy
+            if d2 < max_d2 || (nearest < 0i32 && d2 <= max_d2) {
+                max_d2 = d2
+                nearest = indices[pos]
+                win_pos = pos
+            }
+        }
+    } else {
+        let k_cap: u64 = k_pos.len
+        assert k_cap > 0u64 && k_dst.len == k_cap && k_lvl.len == k_cap
+        k_pos[0u64] = bounds[top_level] - 1u64
+        k_dst[0u64] = 0.0
+        k_lvl[0u64] = top_level.to_u8()
+        let sp: u64 = 1u64
+        while sp > 0u64 && !(nearest >= 0i32 && max_d2 == 0.0) {
+            sp -= 1u64
+            let node_dist: f64 = k_dst[sp]
+            if node_dist > max_d2 || (nearest >= 0i32 && node_dist >= max_d2) { continue }
+            let node_pos: u64 = k_pos[sp]
+            let lvl: u64 = k_lvl[sp].to_u64()
+            if lvl == 0u64 {
+                let raw_end: u64 = node_pos + node_size
+                let end: u64 = if raw_end < leaf_end { raw_end } else { leaf_end }
+                for pos in node_pos..end {
+                    let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+                    let dx2: f64 = dx * dx
+                    if dx2 > max_d2 || (nearest >= 0i32 && dx2 >= max_d2) { continue }
+                    let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+                    let d2: f64 = dx2 + dy * dy
+                    let tie_ok: bool = if mut_mode == 4u8 { nearest >= 0i32 && d2 <= max_d2 } else { nearest < 0i32 && d2 <= max_d2 }
+                    if d2 < max_d2 || tie_ok {
+                        max_d2 = d2
+                        nearest = indices[pos]
+                        win_pos = pos
+                    }
+                }
+                continue
+            }
+            let start: u64 = sp
+            let raw_end: u64 = node_pos + node_size
+            let lvl_b: u64 = bounds[lvl]
+            let lim: u64 = if lvl_b < total { lvl_b } else { total }
+            let end: u64 = if raw_end < lim { raw_end } else { lim }
+            let child_lvl: u8 = (lvl - 1u64).to_u8()
+            for pos in node_pos..end {
+                let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+                let dx2: f64 = dx * dx
+                if dx2 > max_d2 || (nearest >= 0i32 && dx2 >= max_d2) { continue }
+                let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+                let d2: f64 = dx2 + dy * dy
+                if d2 < max_d2 || (nearest < 0i32 && d2 <= max_d2) {
+                    k_pos[sp] = indices[pos].to_u64()
+                    k_dst[sp] = d2
+                    k_lvl[sp] = child_lvl
+                    sp += 1u64
+                }
+            }
+            let count: u64 = sp - start
+            if count > 1u64 {
+                let limit_p: u64 = if lvl <= 1u64 {
+                    if count - 1u64 < 3u64 { count - 1u64 } else { 3u64 }
+                } else {
+                    1u64
+                }
+                for p in 0u64..limit_p {
+                    select_min_to_target(mut k_pos, mut k_dst, mut k_lvl, start, sp - 1u64 - p)
+                }
+            }
+        }
+    }
+    if nearest < 0i32 { return (0u64, false) }
+    if max_d2_init > 0.0 && max_d2 < 2.2250738585072014e-308 {
+        if max_d2 > 0.0 || axis_d(bx0[win_pos], bx1[win_pos], qx) > 0.0 || axis_d(by0[win_pos], by1[win_pos], qy) > 0.0 {
+            return (0u64, true)
+        }
+    }
+    out[0u64] = nearest
+    (1u64, false)
+}
+
+priv fn FlatRTree.run_knn1_m(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, mut out: [i32], mut_mode: u8) -> (u64, bool) {
+    let k_cap: u64 = t.knn_pos.len()
+    knn1_slices_m(
+        t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+        t.indices.view_of(), t.level_bounds.view_of(),
+        t.num_items, t.node_size, qx, qy, max_d2_init,
+        mut t.knn_pos.slice_mut(0u64, k_cap), mut t.knn_dist.slice_mut(0u64, k_cap), mut t.knn_lvl.slice_mut(0u64, k_cap),
+        mut out, mut_mode,
+    )
+}
+
+@overflow(wrap)
+priv fn knn_small_slices(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size: u64,
+    qx: f64,
+    qy: f64,
+    max_d2_init: f64,
+    cap: u64,
+    mut k_pos: [u64],
+    mut k_dst: [f64],
+    mut k_lvl: [u8],
+    mut top_dist: [f64],
+    mut top_id: [i32],
+    mut out: [i32],
+) -> (u64, bool) {
+    let total: u64 = bx0.len
+    if cap == 0u64 || out.len < cap { return (0u64, false) }
+    let k_cap: u64 = k_pos.len
+    assert bounds.len > 0u64 && by0.len == total && bx1.len == total && by1.len == total && indices.len == total
+    assert k_cap > 0u64 && k_dst.len == k_cap && k_lvl.len == k_cap && top_dist.len >= cap && top_id.len >= cap
+    let leaf_end: u64 = if num_items < total { num_items } else { total }
+    let top_level: u64 = bounds.len - 1u64
+    let max_d2: f64 = max_d2_init
+    let k_count: u64 = 0u64
+    let sub_zero: bool = false
+    k_pos[0u64] = bounds[top_level] - 1u64
+    k_dst[0u64] = 0.0
+    k_lvl[0u64] = top_level.to_u8()
+    let sp: u64 = 1u64
+    while sp > 0u64 {
+        sp -= 1u64
+        let node_dist: f64 = k_dst[sp]
+        if node_dist > max_d2 || (k_count >= cap && node_dist >= max_d2) { continue }
+        let node_pos: u64 = k_pos[sp]
+        let lvl: u64 = k_lvl[sp].to_u64()
+        if lvl == 0u64 {
+            let raw_end: u64 = node_pos + node_size
+            let end: u64 = if raw_end < leaf_end { raw_end } else { leaf_end }
+            for pos in node_pos..end {
+                let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+                let dx2: f64 = dx * dx
+                if dx2 > max_d2 || (k_count >= cap && dx2 >= max_d2) { continue }
+                let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+                let d2: f64 = dx2 + dy * dy
+                if d2 > max_d2 || (k_count >= cap && d2 >= max_d2) { continue }
+                if d2 == 0.0 && (dx > 0.0 || dy > 0.0) { sub_zero = true }
+                let id: i32 = indices[pos]
+                let shift: u64 = if k_count >= cap { cap - 1u64 } else {
+                    let s: u64 = k_count
+                    k_count += 1u64
+                    s
+                }
+                while shift > 0u64 && top_dist[shift - 1u64] > d2 {
+                    top_dist[shift] = top_dist[shift - 1u64]
+                    top_id[shift] = top_id[shift - 1u64]
+                    shift -= 1u64
+                }
+                top_dist[shift] = d2
+                top_id[shift] = id
+                if k_count >= cap { max_d2 = top_dist[cap - 1u64] }
+            }
+            continue
+        }
+        let start: u64 = sp
+        let raw_end: u64 = node_pos + node_size
+        let lvl_b: u64 = bounds[lvl]
+        let lim: u64 = if lvl_b < total { lvl_b } else { total }
+        let end: u64 = if raw_end < lim { raw_end } else { lim }
+        let child_lvl: u8 = (lvl - 1u64).to_u8()
+        for pos in node_pos..end {
+            let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+            let dx2: f64 = dx * dx
+            if dx2 > max_d2 || (k_count >= cap && dx2 >= max_d2) { continue }
+            let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+            let d2: f64 = dx2 + dy * dy
+            if d2 <= max_d2 && (k_count < cap || d2 < max_d2) {
+                k_pos[sp] = indices[pos].to_u64()
+                k_dst[sp] = d2
+                k_lvl[sp] = child_lvl
+                sp += 1u64
+            }
+        }
+        let count: u64 = sp - start
+        if count > 1u64 {
+            let limit_p: u64 = if lvl <= 1u64 {
+                if count - 1u64 < 3u64 { count - 1u64 } else { 3u64 }
+            } else {
+                1u64
+            }
+            for p in 0u64..limit_p {
+                select_min_to_target(mut k_pos, mut k_dst, mut k_lvl, start, sp - 1u64 - p)
+            }
+        }
+    }
+    if max_d2_init > 0.0 && k_count > 0u64 {
+        if sub_zero { return (0u64, true) }
+        if top_dist[0u64] < 2.2250738585072014e-308 {
+            for i in 0u64..k_count {
+                if top_dist[i] > 0.0 && top_dist[i] < 2.2250738585072014e-308 {
+                    return (0u64, true)
+                }
+            }
+        }
+    }
+    for i in 0u64..k_count { out[i] = top_id[i] }
+    (k_count, false)
+}
+
+priv fn FlatRTree.run_knn_small(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, cap: u64, mut out: [i32]) -> (u64, bool) {
+    let k_cap: u64 = t.knn_pos.len()
+    knn_small_slices(
+        t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+        t.indices.view_of(), t.level_bounds.view_of(),
+        t.num_items, t.node_size, qx, qy, max_d2_init, cap,
+        mut t.knn_pos.slice_mut(0u64, k_cap), mut t.knn_dist.slice_mut(0u64, k_cap), mut t.knn_lvl.slice_mut(0u64, k_cap),
+        mut t.k_dist.slice_mut(0u64, cap), mut t.k_id.slice_mut(0u64, cap), mut out,
+    )
+}
+
+/// Dual-heap bounded kNN (`k > 32`) on SoA box columns.
+@overflow(wrap)
+priv fn knn_heap_slices(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size: u64,
+    qx: f64,
+    qy: f64,
+    max_d2_init: f64,
+    cap: u64,
+    mut heap: core.NumericMinHeap,
+    mut k_heap: core.NumericMinHeap,
+    mut out: [i32],
+) -> (u64, bool) {
+    let total: u64 = bx0.len
+    if out.len < cap { return (0u64, false) }
+    assert bounds.len > 0u64 && by0.len == total && bx1.len == total && by1.len == total && indices.len == total
+    let leaf_end: u64 = if num_items < total { num_items } else { total }
+    let step: u64 = node_size
+    let max_d2: f64 = max_d2_init
+    let k_count: u64 = 0u64
+    let num_levels: u64 = bounds.len
+    if num_levels == 1u64 {
+        k_heap.clear()
+        for pos in 0u64..leaf_end {
+            let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+            let dx2: f64 = dx * dx
+            if dx2 > max_d2 || (k_count >= cap && dx2 >= max_d2) { continue }
+            let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+            let d2: f64 = dx2 + dy * dy
+            if d2 <= max_d2 && (k_count < cap || d2 < max_d2) {
+                if max_d2_init > 0.0 && d2 < 2.2250738585072014e-308 && (dx > 0.0 || dy > 0.0) {
+                    return (0u64, true)
+                }
+                let id: i32 = indices[pos]
+                if k_count >= cap {
+                    k_heap.replace_top(id, -d2)
+                    max_d2 = -k_heap.peek_priority()
+                } else {
+                    k_heap.push_finite(id, -d2)
+                    k_count += 1u64
+                    if k_count >= cap { max_d2 = -k_heap.peek_priority() }
+                }
+            }
+        }
+        let wi: u64 = k_count
+        while wi > 0u64 {
+            wi -= 1u64
+            out[wi] = k_heap.pop_key()
+        }
+        return (k_count, false)
+    }
+    heap.clear()
+    k_heap.clear()
+    let lvl1_bound: u64 = bounds[1u64]
+    let node_pos: u64 = bounds[num_levels - 1u64] - 1u64
+    loop () {
+        if node_pos >= total { break }
+        if node_pos < leaf_end {
+            let raw_end: u64 = node_pos + step
+            let end: u64 = if raw_end < leaf_end { raw_end } else { leaf_end }
+            for pos in node_pos..end {
+                let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+                let dx2: f64 = dx * dx
+                if dx2 > max_d2 || (k_count >= cap && dx2 >= max_d2) { continue }
+                let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+                let d2: f64 = dx2 + dy * dy
+                if d2 <= max_d2 && (k_count < cap || d2 < max_d2) {
+                    if max_d2_init > 0.0 && d2 < 2.2250738585072014e-308 && (dx > 0.0 || dy > 0.0) {
+                        return (0u64, true)
+                    }
+                    let id: i32 = indices[pos]
+                    if k_count >= cap {
+                        k_heap.replace_top(id, -d2)
+                        max_d2 = -k_heap.peek_priority()
+                    } else {
+                        k_heap.push_finite(id, -d2)
+                        k_count += 1u64
+                        if k_count >= cap { max_d2 = -k_heap.peek_priority() }
+                    }
+                }
+            }
+        } else {
+            let bound: u64 = lvl1_bound
+            if node_pos >= lvl1_bound {
+                bound = bounds[num_levels - 1u64]
+                for i in 2u64..num_levels {
+                    if node_pos < bounds[i] {
+                        bound = bounds[i]
+                        break
+                    }
+                }
+            }
+            let lim: u64 = if bound < total { bound } else { total }
+            let raw_end: u64 = node_pos + step
+            let end: u64 = if raw_end < lim { raw_end } else { lim }
+            for pos in node_pos..end {
+                let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
+                let dx2: f64 = dx * dx
+                if dx2 > max_d2 || (k_count >= cap && dx2 >= max_d2) { continue }
+                let dy: f64 = axis_d(by0[pos], by1[pos], qy)
+                let d2: f64 = dx2 + dy * dy
+                if d2 <= max_d2 && (k_count < cap || d2 < max_d2) {
+                    heap.push_finite(indices[pos], d2)
+                }
+            }
+        }
+        if heap.size() == 0u64 { break }
+        let next_dist: f64 = heap.peek_priority()
+        if next_dist > max_d2 || (k_count >= cap && next_dist >= max_d2) { break }
+        node_pos = heap.pop_key().to_u64()
+        continue()
+    }
+    let wi: u64 = k_count
+    while wi > 0u64 {
+        wi -= 1u64
+        out[wi] = k_heap.pop_key()
+    }
+    (k_count, false)
+}
+
+priv fn FlatRTree.run_knn_heap(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, cap: u64, mut out: [i32]) -> (u64, bool) {
+    knn_heap_slices(
+        t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+        t.indices.view_of(), t.level_bounds.view_of(),
+        t.num_items, t.node_size, qx, qy, max_d2_init, cap,
+        mut t.heap, mut t.k_heap, mut out,
+    )
+}
+
+priv fn pad_neg1(mut out: [i32], n: u64) {
+    let lim: u64 = if n < out.len { n } else { out.len }
+    for i in 0u64..lim { out[i] = -1i32 }
+}
+
+/// Zero-copy batched kNN query over caller-owned exported SoA `FlatRTree` buffers (no tree rebuild, `caps: []`, zero unsafe).
+/// Validates exact level bounds, leaf item IDs, strictly descending acyclic internal pointers, and finite non-reversed SoA boxes once per batch.
+/// Writes up to `k` IDs per query into row-major `out_ids[qi * k .. (qi + 1) * k]` (padded with `-1`), returning `(total_ids_written, ok)`.
+/// Note: validation cost is O(total_nodes) once per call and intended to amortize over batches of queries.
+pub fn query_knn_soa_batch(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size_arg: u64,
+    queries: [f64],
+    q_count: u64,
+    k: u64,
+    max_dist: f64,
+    mut out_ids: [i32],
+) -> (u64, bool) {
+    if k == 0u64 || q_count > 0x7fff_ffff_ffff_ffffu64 || q_count > (0xffff_ffff_ffff_ffffu64 / k) || queries.len < q_count * 2u64 || out_ids.len < q_count * k {
+        return (0u64, false)
+    }
+    let out_len: u64 = q_count * k
+    if num_items > MAX_RTREE_ITEMS || !(max_dist >= 0.0) {
+        pad_neg1(mut out_ids, out_len)
+        return (0u64, false)
+    }
+    if num_items == 0u64 {
+        pad_neg1(mut out_ids, out_len)
+        return (0u64, true)
+    }
+    let node_size: u64 = clamp_node_size(num_items, node_size_arg)
+    let (exp_bounds, exp_total) = compute_level_bounds(num_items, node_size)
+    let exp_levels: u64 = exp_bounds.len()
+    if bounds.len < exp_levels || bx0.len < exp_total || by0.len < exp_total || bx1.len < exp_total || by1.len < exp_total || indices.len < exp_total {
+        pad_neg1(mut out_ids, out_len)
+        return (0u64, false)
+    }
+    let bx0_s: [f64] = bx0[0u64..exp_total]
+    let by0_s: [f64] = by0[0u64..exp_total]
+    let bx1_s: [f64] = bx1[0u64..exp_total]
+    let by1_s: [f64] = by1[0u64..exp_total]
+    let idx_s: [i32] = indices[0u64..exp_total]
+    let bnd_s: [u64] = bounds[0u64..exp_levels]
+    for l in 0u64..exp_levels {
+        if bnd_s[l] != exp_bounds[l] {
+            pad_neg1(mut out_ids, out_len)
+            return (0u64, false)
+        }
+    }
+    // Validate leaf item IDs lie within [0, num_items)
+    for pos in 0u64..num_items {
+        let leaf_id: i32 = idx_s[pos]
+        if leaf_id < 0i32 || leaf_id.to_u64() >= num_items {
+            pad_neg1(mut out_ids, out_len)
+            return (0u64, false)
+        }
+    }
+    // Validate acyclic strictly-descending internal child pointers (eliminates cycles & OOB traps over untrusted FFI slices)
+    for l in 1u64..exp_levels {
+        let child_lo: u64 = if l == 1u64 { 0u64 } else { exp_bounds[l - 2u64] }
+        let child_hi: u64 = exp_bounds[l - 1u64]
+        let lvl_hi: u64 = exp_bounds[l]
+        for pos in child_hi..lvl_hi {
+            let child: i32 = idx_s[pos]
+            if child < 0i32 || child.to_u64() < child_lo || child.to_u64() >= child_hi {
+                pad_neg1(mut out_ids, out_len)
+                return (0u64, false)
+            }
+        }
+    }
+    // Validate all SoA boxes are finite and non-reversed (prevents NaN distance-0 false hits)
+    for pos in 0u64..exp_total {
+        let x0: f64 = bx0_s[pos]
+        let y0: f64 = by0_s[pos]
+        let x1: f64 = bx1_s[pos]
+        let y1: f64 = by1_s[pos]
+        if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) || !std.f64.is_finite(x1) || !std.f64.is_finite(y1) || x0 > x1 || y0 > y1 {
+            pad_neg1(mut out_ids, out_len)
+            return (0u64, false)
+        }
+    }
+    if q_count == 0u64 { return (0u64, true) }
+    let limit: u64 = if k < num_items { k } else { num_items }
+    let stack_cap: u64 = exp_levels * node_size + 4u64
+    let row: Vec<i32> = Vec.filled<i32>(limit, -1i32)
+    let rv: [i32] = row.slice_mut(0u64, limit)
+    let max_d2: f64 = max_dist * max_dist
+    let use_rescaled: bool = max_dist > 0.0 && (max_d2 < 2.2250738585072014e-308 || (std.f64.is_finite(max_dist) && max_d2 > 1e307))
+    let is_inf_md: bool = !std.f64.is_finite(max_dist)
+    let r_min_x: f64 = bx0_s[0u64]; let r_min_y: f64 = by0_s[0u64]
+    let r_max_x: f64 = bx1_s[0u64]; let r_max_y: f64 = by1_s[0u64]
+    if is_inf_md {
+        if exp_levels > 1u64 {
+            let root: u64 = bnd_s[exp_levels - 1u64] - 1u64
+            r_min_x = bx0_s[root]; r_min_y = by0_s[root]
+            r_max_x = bx1_s[root]; r_max_y = by1_s[root]
+        } else {
+            for pos in 1u64..num_items {
+                if bx0_s[pos] < r_min_x { r_min_x = bx0_s[pos] }
+                if by0_s[pos] < r_min_y { r_min_y = by0_s[pos] }
+                if bx1_s[pos] > r_max_x { r_max_x = bx1_s[pos] }
+                if by1_s[pos] > r_max_y { r_max_y = by1_s[pos] }
+            }
+        }
+    }
+    let any_inf_exact: bool = if is_inf_md {
+        for qi in 0u64..q_count {
+            let qx: f64 = queries[qi * 2u64]; let qy: f64 = queries[qi * 2u64 + 1u64]
+            if std.f64.is_finite(qx) && std.f64.is_finite(qy) && needs_exact_infinite(qx, qy, r_min_x, r_min_y, r_max_x, r_max_y) {
+                break true
+            }
+        } else { false }
+    } else { false }
+    let total: u64 = 0u64
+
+    if max_dist == 0.0 {
+        let queue_vec: Vec<u64> = Vec.filled<u64>(stack_cap * 2u64, 0u64)
+        let qv: [u64] = queue_vec.slice_mut(0u64, stack_cap * 2u64)
+        for qi in 0u64..q_count {
+            let qx: f64 = queries[qi * 2u64]
+            let qy: f64 = queries[qi * 2u64 + 1u64]
+            let got: u64 = if std.f64.is_finite(qx) && std.f64.is_finite(qy) {
+                search_into_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, qx, qy, mut qv, mut rv)
+            } else { 0u64 }
+            let base: u64 = qi * k
+            for j in 0u64..got { out_ids[base + j] = rv[j] }
+            for j in got..k { out_ids[base + j] = -1i32 }
+            total += got
+        }
+        return (total, true)
+    }
+    if !use_rescaled && !any_inf_exact && limit == 1u64 {
+        let k_pos_vec: Vec<u64> = Vec.filled<u64>(stack_cap, 0u64)
+        let k_dst_vec: Vec<f64> = Vec.filled<f64>(stack_cap, 0.0)
+        let k_lvl_vec: Vec<u8> = Vec.filled<u8>(stack_cap, 0u8)
+        let kpv: [u64] = k_pos_vec.slice_mut(0u64, stack_cap)
+        let kdv: [f64] = k_dst_vec.slice_mut(0u64, stack_cap)
+        let klv: [u8] = k_lvl_vec.slice_mut(0u64, stack_cap)
+        for qi in 0u64..q_count {
+            let qx: f64 = queries[qi * 2u64]
+            let qy: f64 = queries[qi * 2u64 + 1u64]
+            let got: u64 = 0u64
+            if std.f64.is_finite(qx) && std.f64.is_finite(qy) {
+                let (g, needs_exact) = knn1_slices_m(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_d2, mut kpv, mut kdv, mut klv, mut rv, 0u8)
+                got = if needs_exact {
+                    let eh = core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
+                    let ek = core.NumericMinHeap.new(16u64)
+                    knn_exact_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_dist, limit, mut eh, mut ek, mut rv)
+                } else { g }
+            }
+            let base: u64 = qi * k
+            for j in 0u64..got { out_ids[base + j] = rv[j] }
+            for j in got..k { out_ids[base + j] = -1i32 }
+            total += got
+        }
+        return (total, true)
+    }
+    if !use_rescaled && !any_inf_exact && limit <= 32u64 {
+        let k_pos_vec: Vec<u64> = Vec.filled<u64>(stack_cap, 0u64)
+        let k_dst_vec: Vec<f64> = Vec.filled<f64>(stack_cap, 0.0)
+        let k_lvl_vec: Vec<u8> = Vec.filled<u8>(stack_cap, 0u8)
+        let top_dist_vec: Vec<f64> = Vec.filled<f64>(32u64, 0.0)
+        let top_id_vec: Vec<i32> = Vec.filled<i32>(32u64, 0i32)
+        let kpv: [u64] = k_pos_vec.slice_mut(0u64, stack_cap)
+        let kdv: [f64] = k_dst_vec.slice_mut(0u64, stack_cap)
+        let klv: [u8] = k_lvl_vec.slice_mut(0u64, stack_cap)
+        let tdv: [f64] = top_dist_vec.slice_mut(0u64, 32u64)
+        let tiv: [i32] = top_id_vec.slice_mut(0u64, 32u64)
+        for qi in 0u64..q_count {
+            let qx: f64 = queries[qi * 2u64]
+            let qy: f64 = queries[qi * 2u64 + 1u64]
+            let got: u64 = 0u64
+            if std.f64.is_finite(qx) && std.f64.is_finite(qy) {
+                let (g, needs_exact) = knn_small_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_d2, limit, mut kpv, mut kdv, mut klv, mut tdv, mut tiv, mut rv)
+                got = if needs_exact {
+                    let eh = core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
+                    let ek = core.NumericMinHeap.new(32u64)
+                    knn_exact_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_dist, limit, mut eh, mut ek, mut rv)
+                } else { g }
+            }
+            let base: u64 = qi * k
+            for j in 0u64..got { out_ids[base + j] = rv[j] }
+            for j in got..k { out_ids[base + j] = -1i32 }
+            total += got
+        }
+        return (total, true)
+    }
+    let heap = core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
+    let k_heap = core.NumericMinHeap.new(if num_items < 128u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 128u64 })
+    for qi in 0u64..q_count {
+        let qx: f64 = queries[qi * 2u64]
+        let qy: f64 = queries[qi * 2u64 + 1u64]
+        let got: u64 = 0u64
+        if std.f64.is_finite(qx) && std.f64.is_finite(qy) {
+            if use_rescaled || (any_inf_exact && needs_exact_infinite(qx, qy, r_min_x, r_min_y, r_max_x, r_max_y)) {
+                got = knn_exact_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_dist, limit, mut heap, mut k_heap, mut rv)
+            } else {
+                let (g, needs_exact) = knn_heap_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_d2, limit, mut heap, mut k_heap, mut rv)
+                got = if needs_exact {
+                    knn_exact_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_dist, limit, mut heap, mut k_heap, mut rv)
+                } else { g }
+            }
+        }
+        let base: u64 = qi * k
+        for j in 0u64..got { out_ids[base + j] = rv[j] }
+        for j in got..k { out_ids[base + j] = -1i32 }
+        total += got
+    }
+    (total, true)
+}

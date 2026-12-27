@@ -1,0 +1,12 @@
+Package {
+    name: "bench_wave4"
+    entry: "bench_wave4.main"
+    caps: [.Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "grids" }
+        Dep { name: "search" }
+        Dep { name: "graph" }
+        Dep { name: "geo" }
+    ]
+}

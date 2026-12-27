@@ -1,0 +1,177 @@
+namespace search
+
+priv const BUCKET_COUNT: u64 = 33u64
+priv const EMPTY_NODE: i32 = -1i32
+
+@derive(Copy, Eq, Show)
+pub struct MonotonicityError {}
+
+/// Monotone 32-bit unsigned integer priority queue (Ahuja–Mehlhorn–Orlin–Tarjan Radix Heap).
+/// Uses a single `u64` bucket mask with native `std.u32.leading_zeros` / `std.u64.trailing_zeros`
+/// and an intrusive node pool (zero unsafe).
+pub struct RadixHeap {
+    priv heads: Vec<i32>
+    priv bucket_min: Vec<u32>
+    priv values: Vec<i32>
+    priv keys: Vec<u32>
+    priv next: Vec<i32>
+    priv used: u64
+    priv free_head: i32
+    priv count: u64
+    priv min_key: u32
+    priv mask: u64
+}
+
+@inline @overflow(wrap)
+priv fn bucket_for(key: u32, last_min: u32) -> u64 {
+    let diff: u32 = key ^ last_min
+    (32u32 - std.u32.leading_zeros(diff)).to_u64()
+}
+
+pub fn RadixHeap.new(initial_cap: u64) -> RadixHeap {
+    let cap: u64 = if initial_cap < 16u64 { 16u64 } else { initial_cap }
+    RadixHeap {
+        heads: Vec.filled<i32>(BUCKET_COUNT, EMPTY_NODE),
+        bucket_min: Vec.filled<u32>(BUCKET_COUNT, 0xffff_ffffu32),
+        values: Vec.filled<i32>(cap, 0i32),
+        keys: Vec.filled<u32>(cap, 0u32),
+        next: Vec.filled<i32>(cap, EMPTY_NODE),
+        used: 0u64,
+        free_head: EMPTY_NODE,
+        count: 0u64,
+        min_key: 0u32,
+        mask: 0u64,
+    }
+}
+
+pub fn RadixHeap.size(h: RadixHeap) -> u64 { h.count }
+
+pub fn RadixHeap.last_min(h: RadixHeap) -> u32 { h.min_key }
+
+pub fn RadixHeap.clear(mut h: RadixHeap) {
+    let heads: [i32] = h.heads.view_of_mut()
+    let bmin: [u32] = h.bucket_min.view_of_mut()
+    for i in 0u64..BUCKET_COUNT { heads[i] = EMPTY_NODE; bmin[i] = 0xffff_ffffu32 }
+    h.used = 0u64
+    h.free_head = EMPTY_NODE
+    h.count = 0u64
+    h.min_key = 0u32
+    h.mask = 0u64
+}
+
+@cold
+priv fn RadixHeap.grow(mut h: RadixHeap) {
+    let old_cap: u64 = h.values.len()
+    let add: u64 = if old_cap < 16u64 { 16u64 } else { old_cap }
+    h.values.reserve(add)
+    h.keys.reserve(add)
+    h.next.reserve(add)
+    for _ in 0u64..add {
+        h.values.push(0i32)
+        h.keys.push(0u32)
+        h.next.push(EMPTY_NODE)
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn RadixHeap.pull(mut h: RadixHeap) {
+    let b: u64 = std.u64.trailing_zeros(h.mask)
+    let heads: [i32] = h.heads.slice_mut(0u64, BUCKET_COUNT)
+    let bmin: [u32] = h.bucket_min.slice_mut(0u64, BUCKET_COUNT)
+    let cap: u64 = h.keys.len()
+    let keys: [u32] = h.keys.view_of()
+    let next: [i32] = h.next.slice_mut(0u64, cap)
+    assert b < BUCKET_COUNT && keys.len == cap
+    let head: i32 = heads[b]
+    let scan_min: u32 = bmin[b]
+    heads[b] = EMPTY_NODE
+    bmin[b] = 0xffff_ffffu32
+    h.mask = h.mask & (0xffff_ffff_ffff_ffffu64 ^ (1u64 << b))
+    h.min_key = scan_min
+
+    // Single-pass redistribution using tracked `bucket_min[b]`
+    let cur: i32 = head
+    while cur != EMPTY_NODE {
+        let idx: u64 = cur.to_u64()
+        assert idx < cap
+        let nxt: i32 = next[idx]
+        let ck: u32 = keys[idx]
+        let dst: u64 = bucket_for(ck, scan_min)
+        assert dst < BUCKET_COUNT
+        next[idx] = heads[dst]
+        heads[dst] = cur
+        if ck < bmin[dst] { bmin[dst] = ck }
+        h.mask = h.mask | (1u64 << dst)
+        cur = nxt
+    }
+}
+
+/// Push `(value, key)` requiring `key >= h.last_min()`. Fails with `MonotonicityError` otherwise.
+pub fn RadixHeap.push(mut h: RadixHeap, value: i32, key: u32) fails { MonotonicityError } {
+    if key < h.min_key { fail MonotonicityError {} }
+    h.push_monotone(value, key)
+}
+
+/// Unchecked monotone push for callers guaranteeing `key >= h.last_min()`.
+@inline(always) @overflow(wrap)
+pub fn RadixHeap.push_monotone(mut h: RadixHeap, value: i32, key: u32) {
+    let node: u64 = if h.free_head != EMPTY_NODE {
+        let idx: u64 = h.free_head.to_u64()
+        h.free_head = h.next[idx]
+        idx
+    } else {
+        let idx: u64 = h.used
+        if idx >= h.values.len() { h.grow() }
+        h.used = idx + 1u64
+        idx
+    }
+    let b: u64 = bucket_for(key, h.min_key)
+    h.values[node] = value
+    h.keys[node] = key
+    h.next[node] = h.heads[b]
+    h.heads[b] = node.to_i32()
+    if key < h.bucket_min[b] { h.bucket_min[b] = key }
+    h.mask = h.mask | (1u64 << b)
+    h.count += 1u64
+}
+
+/// Remove and return the value with the smallest key (`h.last_min()` holds its key), or `-1` if empty.
+@inline(always) @overflow(wrap)
+pub fn RadixHeap.pop_value(mut h: RadixHeap) -> i32 {
+    if h.count == 0u64 { return EMPTY_NODE }
+    if h.heads[0u64] == EMPTY_NODE { h.pull() }
+    let node: i32 = h.heads[0u64]
+    let idx: u64 = node.to_u64()
+    let nxt: i32 = h.next[idx]
+    h.heads[0u64] = nxt
+    if nxt == EMPTY_NODE { h.mask = h.mask & 0xffff_ffff_ffff_fffeu64 }
+    let val: i32 = h.values[idx]
+    h.next[idx] = h.free_head
+    h.free_head = node
+    h.count -= 1u64
+    val
+}
+
+pub fn RadixHeap.peek_min_key(mut h: RadixHeap) -> i64 {
+    if h.count == 0u64 { return -1i64 }
+    if h.heads[0u64] == EMPTY_NODE { h.pull() }
+    h.min_key.to_i64()
+}
+
+/// Package-private read-only snapshot of sorted active keys for exhaustive `verify.Spec.conform`.
+priv fn radix_heap_sorted_keys(h: RadixHeap) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(h.count)
+    let heads: [i32] = h.heads.view_of()
+    let next: [i32] = h.next.view_of()
+    let keys: [u32] = h.keys.view_of()
+    for b in 0u64..BUCKET_COUNT {
+        let cur: i32 = heads[b]
+        while cur != EMPTY_NODE {
+            let idx: u64 = cur.to_u64()
+            out.push(keys[idx])
+            cur = next[idx]
+        }
+    }
+    out.sort()
+    out
+}

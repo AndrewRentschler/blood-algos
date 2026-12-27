@@ -1,0 +1,8 @@
+{
+  "name": "blood-algos-ts-peers",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "flatbush": "4.9.0"
+  }
+}

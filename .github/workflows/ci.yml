@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (Blood ${{ matrix.blood_version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - blood_version: "0.0.20"
+            sha256: "84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7"
+          - blood_version: "0.0.25"
+            sha256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Ensure Clang + sanitizer runtimes and Rust are available
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang
+          CLANG_MAJOR="$(clang -dumpversion | cut -d. -f1)"
+          sudo apt-get install -y -qq "libclang-rt-${CLANG_MAJOR}-dev" || true
+          clang --version
+          rustc --version
+
+      - name: Install Blood ${{ matrix.blood_version }} (verified SHA-256)
+        env:
+          BLOOD_VERSION: ${{ matrix.blood_version }}
+          BLOOD_SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}"
+          curl -fsSL -o "/tmp/${ARCHIVE}" "${URL}"
+          echo "${BLOOD_SHA256}  /tmp/${ARCHIVE}" | sha256sum -c -
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
+          ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Install TypeScript benchmark peer dependencies
+        run: bun install --frozen-lockfile --cwd bench/ts
+
+      - name: Run full verification suite (check, lint, safe-tier scan, SCRUB/guard/asan/ubsan, bun:ffi)
+        env:
+          BLOOD_TOOLCHAIN: local
+          REQUIRE_BUN: "1"
+        run: ./scripts/verify_all.sh
+
+      - name: Build all release Blood, C, Rust, and cdylib artifacts
+        env:
+          BLOOD_TOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          command -v clang >/dev/null
+          command -v rustc >/dev/null
+          ./scripts/build_all.sh

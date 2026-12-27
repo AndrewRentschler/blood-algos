@@ -1,0 +1,3 @@
+Workspace {
+    members: ["core", "grids", "spatial", "spatial_par", "search", "graph", "geo", "bench_rtree", "bench_rtree_par", "bench_algos", "bench_wave4", "verify_suite", "ffi_spike"]
+}

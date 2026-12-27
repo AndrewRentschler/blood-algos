@@ -1,0 +1,327 @@
+// Kernel: HexFlowField uses power-of-two axial stride bit-indexing, generation-stamped arrays, and monotone RadixHeap Dijkstra.
+// Reference: verify_suite/algo_verify_tests.blood#hex_bfs_matches_weighted
+// Test: verify_suite/algo_verify_tests.blood#verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f64_perm
+namespace search
+
+priv const SQRT3_HALF: f64 = 0.8660254037844386
+priv const SQRT3: f64 = 1.7320508075688772
+priv const INF_DIST: u32 = 0xffff_ffffu32
+priv const MAX_FINITE_DIST: u32 = 0xffff_fffeu32
+priv const MAX_HEX_RADIUS: i64 = 16_383i64
+
+@derive(Copy, Eq, Show)
+pub struct SearchError {}
+
+@inline @overflow(wrap)
+priv fn i64_abs(v: i64) -> i64 { if v < 0i64 { -v } else { v } }
+
+@inline @overflow(wrap)
+priv fn sat_add_dist(a: u32, b: u32) -> u32 {
+    if b > MAX_FINITE_DIST - a { MAX_FINITE_DIST } else { a + b }
+}
+
+@inline
+priv fn wall_safe_pot(d: i64, d_center: i64, d_opp: i64) -> i64 {
+    if d >= 0i64 { return d }
+    if d_opp >= 0i64 { if d_center > d_opp { d_center } else { d_opp } } else { d_center }
+}
+
+/// Safe zero-`unsafe` (`caps: []`) hex-grid flow-field solver.
+/// Power-of-2 padded hex disc (`radius`) with generation-stamped BFS & `RadixHeap` weighted Dijkstra.
+/// Distances stored as `u32` (`INF_DIST = u32::MAX` sentinel) with saturating addition.
+pub struct HexFlowField {
+    pub radius: i64
+    pub stride: u64
+    pub cell_count: u64
+    priv stride_mask: u64
+    priv stride_shift: u64
+    priv dist: Vec<u32>
+    priv came_from: Vec<i32>
+    priv queue: Vec<i32>
+    priv seen_gen: Vec<u32>
+    priv gen: u32
+    priv heap: RadixHeap
+}
+
+pub fn HexFlowField.new(radius: i64) -> HexFlowField fails { SearchError } {
+    if radius < 0i64 || radius > MAX_HEX_RADIUS { fail SearchError {} }
+    let span: u64 = (radius * 2i64 + 1i64).to_u64()
+    let stride: u64 = core.next_pow2_u64(span)
+    let size: u64 = stride * span
+    let shift: u64 = 63u64 - std.u64.leading_zeros(stride)
+    HexFlowField {
+        radius,
+        stride,
+        cell_count: size,
+        stride_mask: stride - 1u64,
+        stride_shift: shift,
+        dist: Vec.filled<u32>(size, INF_DIST),
+        came_from: Vec.filled<i32>(size, -1i32),
+        queue: Vec.filled<i32>(size, 0i32),
+        seen_gen: Vec.filled<u32>(size, 0u32),
+        gen: 0u32,
+        heap: RadixHeap.new(if size < 1024u64 { size } else { 1024u64 }),
+    }
+}
+
+@inline
+pub fn HexFlowField.in_disc(f: HexFlowField, q: i64, r: i64) -> bool {
+    let s: i64 = -q - r
+    i64_abs(q) <= f.radius && i64_abs(r) <= f.radius && i64_abs(s) <= f.radius
+}
+
+@inline
+pub fn HexFlowField.cell_index(f: HexFlowField, q: i64, r: i64) -> u64 {
+    ((r + f.radius).to_u64() << f.stride_shift) | (q + f.radius).to_u64()
+}
+
+priv fn HexFlowField.bump_gen(mut f: HexFlowField) -> u32 {
+    f.gen += 1u32
+    if f.gen == 0xffff_ffffu32 {
+        let sg: [u32] = f.seen_gen.view_of_mut()
+        for elem in mut sg { elem = 0u32 }
+        f.gen = 1u32
+    }
+    f.gen
+}
+
+/// Multi-source unweighted BFS flow field over hex disc. Returns reachable cell count.
+@overflow(wrap)
+pub fn HexFlowField.compute_bfs(mut f: HexFlowField, goal_qr: [i64], blocked: [u8]) -> u64 fails { SearchError } {
+    if blocked.len < f.cell_count { fail SearchError {} }
+    let gen: u32 = f.bump_gen()
+    let rad: i64 = f.radius
+    let mask: u64 = f.stride_mask
+    let shift: u64 = f.stride_shift
+    let n: u64 = f.cell_count
+    if blocked.len < n || f.dist.len() < n || f.came_from.len() < n || f.queue.len() < n || f.seen_gen.len() < n { fail SearchError {} }
+    let dist_v: [u32] = f.dist.slice_mut(0u64, n)
+    let cf_v: [i32] = f.came_from.slice_mut(0u64, n)
+    let q_v: [i32] = f.queue.slice_mut(0u64, n)
+    let seen: [u32] = f.seen_gen.slice_mut(0u64, n)
+    let blk_v: [u8] = blocked[0u64..n]
+    let q_head: u64 = 0u64
+    let q_tail: u64 = 0u64
+    let g_count: u64 = goal_qr.len / 2u64
+    for gi in 0u64..g_count {
+        let gq: i64 = goal_qr[gi * 2u64]
+        let gr: i64 = goal_qr[gi * 2u64 + 1u64]
+        if i64_abs(gq) <= rad && i64_abs(gr) <= rad && i64_abs(-gq - gr) <= rad {
+            let idx: u64 = ((gr + rad).to_u64() << shift) | (gq + rad).to_u64()
+            if idx < n && seen[idx] != gen && blk_v[idx] == 0u8 && q_tail < n {
+                seen[idx] = gen; dist_v[idx] = 0u32; cf_v[idx] = -1i32
+                q_v[q_tail] = idx.to_i32(); q_tail += 1u64
+            }
+        }
+    }
+    let neg_rad: i64 = -rad
+    let stride_u: u64 = f.stride
+    while q_head < q_tail && q_head < n {
+        let idx: u64 = q_v[q_head].to_u64()
+        q_head += 1u64
+        if idx >= n { continue }
+        let q: i64 = (idx & mask).to_i64() - rad
+        let r: i64 = (idx >> shift).to_i64() - rad
+        let qr: i64 = q + r
+        let next_d: u32 = sat_add_dist(dist_v[idx], 1u32)
+        let idx_i: i32 = idx.to_i32()
+        // Dir 0: (+1, 0), s-1
+        if q < rad && qr < rad {
+            let nidx: u64 = idx + 1u64
+            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
+                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
+                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
+            }
+        }
+        // Dir 1: (+1, -1), s unchanged
+        if q < rad && r > neg_rad {
+            let nidx: u64 = idx + 1u64 - stride_u
+            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
+                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
+                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
+            }
+        }
+        // Dir 2: (0, -1), s+1
+        if r > neg_rad && qr > neg_rad {
+            let nidx: u64 = idx - stride_u
+            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
+                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
+                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
+            }
+        }
+        // Dir 3: (-1, 0), s+1
+        if q > neg_rad && qr > neg_rad {
+            let nidx: u64 = idx - 1u64
+            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
+                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
+                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
+            }
+        }
+        // Dir 4: (-1, +1), s unchanged
+        if q > neg_rad && r < rad {
+            let nidx: u64 = idx + stride_u - 1u64
+            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
+                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
+                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
+            }
+        }
+        // Dir 5: (0, +1), s-1
+        if r < rad && qr < rad {
+            let nidx: u64 = idx + stride_u
+            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
+                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
+                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
+            }
+        }
+    }
+    q_tail
+}
+
+/// Multi-source weighted Dijkstra hex flow field using `RadixHeap`. `costs[idx] == 0` is impassable.
+pub fn HexFlowField.compute_weighted(mut f: HexFlowField, goal_qr: [i64], costs: [u32]) -> u64 fails { SearchError } {
+    compute_weighted_m(mut f, goal_qr, costs, 0u8)?
+}
+
+/// Package-private weighted flow entry for real mutation testing (`0u8` = production, `1u8` = signed `i32` distance wrap bug).
+@overflow(wrap)
+priv fn compute_weighted_m(mut f: HexFlowField, goal_qr: [i64], costs: [u32], mut_mode: u8) -> u64 fails { SearchError } {
+    if costs.len < f.cell_count { fail SearchError {} }
+    let gen: u32 = f.bump_gen()
+    f.heap.clear()
+    let rad: i64 = f.radius
+    let mask: u64 = f.stride_mask
+    let shift: u64 = f.stride_shift
+    let n: u64 = f.cell_count
+    if costs.len < n || f.dist.len() < n || f.came_from.len() < n || f.seen_gen.len() < n { fail SearchError {} }
+    let dist_v: [u32] = f.dist.slice_mut(0u64, n)
+    let cf_v: [i32] = f.came_from.slice_mut(0u64, n)
+    let seen: [u32] = f.seen_gen.slice_mut(0u64, n)
+    let costs_v: [u32] = costs[0u64..n]
+    let g_count: u64 = goal_qr.len / 2u64
+    for gi in 0u64..g_count {
+        let gq: i64 = goal_qr[gi * 2u64]
+        let gr: i64 = goal_qr[gi * 2u64 + 1u64]
+        if i64_abs(gq) <= rad && i64_abs(gr) <= rad && i64_abs(-gq - gr) <= rad {
+            let idx: u64 = ((gr + rad).to_u64() << shift) | (gq + rad).to_u64()
+            if idx < n && seen[idx] != gen && costs_v[idx] > 0u32 {
+                seen[idx] = gen; dist_v[idx] = 0u32; cf_v[idx] = -1i32
+                f.heap.push_monotone(idx.to_i32(), 0u32)
+            }
+        }
+    }
+    let neg_rad: i64 = -rad
+    let stride_u: u64 = f.stride
+    let settled: u64 = 0u64
+    while f.heap.size() > 0u64 {
+        let idx: u64 = f.heap.pop_value().to_u64()
+        let d: u32 = f.heap.last_min()
+        if idx >= n || d != dist_v[idx] { continue }
+        settled += 1u64
+        let q: i64 = (idx & mask).to_i64() - rad
+        let r: i64 = (idx >> shift).to_i64() - rad
+        let qr: i64 = q + r
+        let idx_i: i32 = idx.to_i32()
+        // Dir 0: (+1, 0)
+        if q < rad && qr < rad {
+            let nidx: u64 = idx + 1u64
+            if nidx < n {
+                let w: u32 = costs_v[nidx]
+                if w > 0u32 {
+                    let nd: u32 = sat_add_dist(d, w)
+                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
+                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
+                }
+            }
+        }
+        // Dir 1: (+1, -1)
+        if q < rad && r > neg_rad {
+            let nidx: u64 = idx + 1u64 - stride_u
+            if nidx < n {
+                let w: u32 = costs_v[nidx]
+                if w > 0u32 {
+                    let nd: u32 = sat_add_dist(d, w)
+                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
+                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
+                }
+            }
+        }
+        // Dir 2: (0, -1)
+        if r > neg_rad && qr > neg_rad {
+            let nidx: u64 = idx - stride_u
+            if nidx < n {
+                let w: u32 = costs_v[nidx]
+                if w > 0u32 {
+                    let nd: u32 = sat_add_dist(d, w)
+                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
+                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
+                }
+            }
+        }
+        // Dir 3: (-1, 0)
+        if q > neg_rad && qr > neg_rad {
+            let nidx: u64 = idx - 1u64
+            if nidx < n {
+                let w: u32 = costs_v[nidx]
+                if w > 0u32 {
+                    let nd: u32 = sat_add_dist(d, w)
+                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
+                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
+                }
+            }
+        }
+        // Dir 4: (-1, +1)
+        if q > neg_rad && r < rad {
+            let nidx: u64 = idx + stride_u - 1u64
+            if nidx < n {
+                let w: u32 = costs_v[nidx]
+                if w > 0u32 {
+                    let nd: u32 = sat_add_dist(d, w)
+                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
+                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
+                }
+            }
+        }
+        // Dir 5: (0, +1)
+        if r < rad && qr < rad {
+            let nidx: u64 = idx + stride_u
+            if nidx < n {
+                let w: u32 = costs_v[nidx]
+                if w > 0u32 {
+                    let nd: u32 = sat_add_dist(d, w)
+                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
+                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
+                }
+            }
+        }
+    }
+    settled
+}
+
+pub fn HexFlowField.distance_at(f: HexFlowField, q: i64, r: i64) -> i64 {
+    if f.gen == 0u32 || !f.in_disc(q, r) { return -1i64 }
+    let idx: u64 = f.cell_index(q, r)
+    if f.seen_gen[idx] == f.gen { f.dist[idx].to_i64() } else { -1i64 }
+}
+
+/// Wall-safe 2D unit steering vector (pointy-top orientation) toward the nearest goal.
+pub fn HexFlowField.sample_direction_pointy(f: HexFlowField, q: i64, r: i64) -> (f64, f64) {
+    let dc: i64 = f.distance_at(q, r)
+    if dc <= 0i64 { return (0.0, 0.0) }
+    let gq: f64 = (wall_safe_pot(f.distance_at(q - 1i64, r), dc, f.distance_at(q + 1i64, r)) - wall_safe_pot(f.distance_at(q + 1i64, r), dc, f.distance_at(q - 1i64, r))).to_f64()
+    let gr: f64 = (wall_safe_pot(f.distance_at(q, r - 1i64), dc, f.distance_at(q, r + 1i64)) - wall_safe_pot(f.distance_at(q, r + 1i64), dc, f.distance_at(q, r - 1i64))).to_f64()
+    let gs: f64 = (wall_safe_pot(f.distance_at(q - 1i64, r + 1i64), dc, f.distance_at(q + 1i64, r - 1i64)) - wall_safe_pot(f.distance_at(q + 1i64, r - 1i64), dc, f.distance_at(q - 1i64, r + 1i64))).to_f64()
+    let wx: f64 = gq + 0.5 * gr + 0.5 * gs
+    let wy: f64 = SQRT3_HALF * (gr - gs)
+    let len: f64 = std.f64.sqrt(wx * wx + wy * wy)
+    if len > 1e-12 { return (wx / len, wy / len) }
+    let idx: u64 = f.cell_index(q, r)
+    let next: i32 = f.came_from[idx]
+    if next < 0i32 { return (0.0, 0.0) }
+    let nidx: u64 = next.to_u64()
+    let dq: f64 = ((nidx & f.stride_mask).to_i64() - f.radius - q).to_f64()
+    let dr: f64 = ((nidx >> f.stride_shift).to_i64() - f.radius - r).to_f64()
+    let fx: f64 = SQRT3 * (dq + dr * 0.5)
+    let fy: f64 = 1.5 * dr
+    let fl: f64 = std.f64.sqrt(fx * fx + fy * fy)
+    if fl > 1e-12 { (fx / fl, fy / fl) } else { (0.0, 0.0) }
+}

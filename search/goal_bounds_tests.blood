@@ -1,0 +1,71 @@
+namespace search
+
+test "SWAR Goal Bounding preserves exact optimal 4-way, 8-way, and 6-way hex bounds" {
+    let w: u64 = 15u64
+    let h: u64 = 13u64
+    let blocked: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    for y in 2u64..11u64 { blocked[y * w + 7u64] = 1u8 }
+    for x in 3u64..8u64 { blocked[2u64 * w + x] = 1u8 }
+
+    let b4: Vec<i16> = bake_grid4_swar(w, h, blocked.view_of())?
+    let b8: Vec<i16> = bake_grid8_swar(w, h, blocked.view_of())?
+    assert b4.len() == w * h * 16u64
+    assert b8.len() == w * h * 32u64
+
+    let astar = GridAStar.new(w, h)
+    let out_gb: Vec<i32> = Vec.filled<i32>(w * h, -1i32)
+    let out_ref: Vec<i32> = Vec.filled<i32>(w * h, -1i32)
+    let l_gb: u64 = astar.find_4_goal_bounded(blocked.view_of(), b4.view_of(), 0u64, 0u64, 14u64, 12u64, mut out_gb.view_of_mut())
+    let l_ref: u64 = astar.find_4_radix(blocked.view_of(), 0u64, 0u64, 14u64, 12u64, mut out_ref.view_of_mut())
+    assert l_gb > 0u64 && l_gb == l_ref
+
+    // All-blocked grid yields empty bounds cleanly
+    let full: Vec<u8> = Vec.filled<u8>(16u64, 1u8)
+    let bf: Vec<i16> = bake_grid4_swar(4u64, 4u64, full.view_of())?
+    assert bf[0u64] == GB_EMPTY_MIN && bf[1u64] == GB_EMPTY_MAX
+
+    // Hex 6-way SWAR bounds on radius 5 disc with wall at q=0, r in -3..=3
+    let rad: i64 = 5i64
+    let span: u64 = 11u64
+    let hblk: Vec<u8> = Vec.filled<u8>(span * span, 0u8)
+    for r in -3i64..4i64 { hblk[(r + rad).to_u64() * span + rad.to_u64()] = 1u8 }
+    let bh: Vec<i16> = bake_hex6_swar(rad, hblk.view_of())?
+    assert bh.len() == span * span * 24u64
+    // Origin (-3, 0) dir 0 (+q) must be valid or cover reachable cells on right side
+    let cell: u64 = rad.to_u64() * span + 2u64
+    let any_valid: bool = false
+    for d in 0u64..6u64 {
+        if bh[(cell * 6u64 + d) * 4u64] <= bh[(cell * 6u64 + d) * 4u64 + 1u64] { any_valid = true }
+    }
+    assert any_valid
+    assert (try bake_grid4_swar(0u64, 4u64, blocked.view_of())) is Result.Err(_)
+    let one: Vec<u8> = [0u8]
+    let b1: Vec<i16> = bake_grid4_swar(1u64, 1u64, one.view_of())?
+    assert b1.len() == 16u64
+}
+
+priv fn mut_check_swar_east(gx_off: u64, mut_mode: u8) -> bool {
+    let w: u64 = 6u64
+    let h: u64 = 4u64
+    let blk: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    let b4: Vec<i16> = run_grid_swar_bake(w, h, blk.view_of(), 4u64, mut_mode) catch { SearchError { .. } => return false }
+    let a = GridAStar.new(w, h)
+    let out: Vec<i32> = Vec.filled<i32>(w * h, -1i32)
+    let gx: u64 = 2u64 + (gx_off % 4u64)
+    let got: u64 = a.find_4_goal_bounded(blk.view_of(), b4.view_of(), 0u64, 0u64, gx, 0u64, mut out.view_of_mut())
+    got == gx + 1u64
+}
+
+test "package-private real mutation gate: SWAR goal-bounding East drop killed" {
+    assert mut_check_swar_east(1u64, 0u8)
+    let m = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 23u64, trials: 20u64, name: "mut_swar_east_drop" },
+        |mut t| t.uint_span(0u64, 12u64),
+        |k| mut_check_swar_east(k, 1u8),
+        |k| mut_check_swar_east(k, 0u8),
+    )
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("goal_bounds_swar_prunes_optimal", m, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+    ]
+    assert verify.all_break(checks) is Result.Ok(_)
+}

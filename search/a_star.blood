@@ -1,0 +1,399 @@
+// Kernel: GridAStar uses power-of-two generation-stamped scratch arrays and 1-pass monotone RadixHeap pops.
+// Reference: verify_suite/algo_verify_tests.blood#bfs_grid_dist
+// Test: verify_suite/algo_verify_tests.blood#verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f64_perm
+namespace search
+
+/// Zero-allocation reusable grid A* solver (4-way Manhattan or 8-way octile/Chebyshev integer costs).
+/// Uses generation-stamped arrays and `search.RadixHeap` (monotone consistent heuristic) with hoisted slices.
+pub struct GridAStar {
+    pub width: u64
+    pub height: u64
+    priv stride_mask: u64
+    priv stride_shift: u64
+    priv is_pow2_w: bool
+    priv g_score: Vec<u32>
+    priv parent: Vec<i32>
+    priv seen_gen: Vec<u32>
+    priv closed_gen: Vec<u32>
+    priv gen: u32
+    priv heap: RadixHeap
+    priv nheap: core.NumericMinHeap
+}
+
+pub fn GridAStar.new(width: u64, height: u64) -> GridAStar {
+    assert width <= 0x7fff_ffffu64 && height <= 0x7fff_ffffu64 && (height == 0u64 || width <= 0x7fff_ffffu64 / height)
+    let n: u64 = width * height
+    let is_p2: bool = width > 0u64 && (width & (width - 1u64)) == 0u64
+    let shift: u64 = if is_p2 { 63u64 - std.u64.leading_zeros(width) } else { 0u64 }
+    GridAStar {
+        width,
+        height,
+        stride_mask: if is_p2 { width - 1u64 } else { 0u64 },
+        stride_shift: shift,
+        is_pow2_w: is_p2,
+        g_score: Vec.filled<u32>(n, 0u32),
+        parent: Vec.filled<i32>(n, -1i32),
+        seen_gen: Vec.filled<u32>(n, 0u32),
+        closed_gen: Vec.filled<u32>(n, 0u32),
+        gen: 0u32,
+        heap: RadixHeap.new(if n < 256u64 { 16u64 } else { 1024u64 }),
+        nheap: core.NumericMinHeap.new(if n < 256u64 { 16u64 } else { 1024u64 }),
+    }
+}
+
+priv fn GridAStar.bump_gen(mut a: GridAStar) -> u32 {
+    a.gen += 1u32
+    if a.gen == 0xffff_ffffu32 {
+        let sg: [u32] = a.seen_gen.view_of_mut()
+        let cg: [u32] = a.closed_gen.view_of_mut()
+        for i in 0u64..sg.len { sg[i] = 0u32; cg[i] = 0u32 }
+        a.gen = 1u32
+    }
+    a.gen
+}
+
+@inline @overflow(wrap)
+priv fn manhattan(x0: i64, y0: i64, x1: i64, y1: i64) -> u32 {
+    let dx: i64 = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+    let dy: i64 = if y1 >= y0 { y1 - y0 } else { y0 - y1 }
+    let s: i64 = dx + dy
+    if s >= 0x7fff_ffffi64 { 0x7fff_ffffu32 } else { s.to_u32() }
+}
+
+@inline @overflow(wrap)
+priv fn octile10(x0: i64, y0: i64, x1: i64, y1: i64) -> u32 {
+    let dx: i64 = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+    let dy: i64 = if y1 >= y0 { y1 - y0 } else { y0 - y1 }
+    let lo: i64 = if dx < dy { dx } else { dy }
+    let hi: i64 = if dx > dy { dx } else { dy }
+    if hi >= 153_000_000i64 { return 0x7fff_ffffu32 }
+    (lo * 14i64 + (hi - lo) * 10i64).to_u32()
+}
+
+/// Shortest 4-connected path on `blocked` (`0` = passable, non-zero = wall) using `RadixHeap`.
+/// Writes node indices `sx+sy*w .. gx+gy*w` into `out` and returns path length, or `0` if unreachable.
+@overflow(wrap)
+pub fn GridAStar.find_4_radix(mut a: GridAStar, blocked: [u8], sx: u64, sy: u64, gx: u64, gy: u64, mut out: [i32]) -> u64 {
+    let w: u64 = a.width
+    let h: u64 = a.height
+    let total: u64 = w * h
+    if blocked.len < total || sx >= w || sy >= h || gx >= w || gy >= h { return 0u64 }
+    let start: u64 = sy * w + sx
+    let goal: u64 = gy * w + gx
+    if start >= total || goal >= total || blocked[start] != 0u8 || blocked[goal] != 0u8 { return 0u64 }
+    if start == goal {
+        if out.len > 0u64 { out[0u64] = start.to_i32(); return 1u64 }
+        return 0u64
+    }
+    let gen: u32 = a.bump_gen()
+    a.heap.clear()
+    let g_v: [u32] = a.g_score.slice_mut(0u64, total)
+    let p_v: [i32] = a.parent.slice_mut(0u64, total)
+    let seen: [u32] = a.seen_gen.slice_mut(0u64, total)
+    let closed: [u32] = a.closed_gen.slice_mut(0u64, total)
+    let gxi: i64 = gx.to_i64()
+    let gyi: i64 = gy.to_i64()
+    seen[start] = gen
+    g_v[start] = 0u32
+    p_v[start] = -1i32
+    a.heap.push_monotone(start.to_i32(), manhattan(sx.to_i64(), sy.to_i64(), gxi, gyi))
+    let is_p2: bool = a.is_pow2_w
+    let mask: u64 = a.stride_mask
+    let shift: u64 = a.stride_shift
+    let found: bool = false
+    while a.heap.size() > 0u64 {
+        let u: u64 = a.heap.pop_value().to_u64()
+        if u >= total || closed[u] == gen { continue }
+        closed[u] = gen
+        if u == goal { found = true; break }
+        let ux: u64 = if is_p2 { u & mask } else { u % w }
+        let uy: u64 = if is_p2 { u >> shift } else { u / w }
+        let next_g: u32 = g_v[u] + 1u32
+        if ux + 1u64 < w {
+            let v: u64 = u + 1u64
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan((ux + 1u64).to_i64(), uy.to_i64(), gxi, gyi))
+            }
+        }
+        if ux > 0u64 {
+            let v: u64 = u - 1u64
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan((ux - 1u64).to_i64(), uy.to_i64(), gxi, gyi))
+            }
+        }
+        if uy + 1u64 < h {
+            let v: u64 = u + w
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan(ux.to_i64(), (uy + 1u64).to_i64(), gxi, gyi))
+            }
+        }
+        if uy > 0u64 {
+            let v: u64 = u - w
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan(ux.to_i64(), (uy - 1u64).to_i64(), gxi, gyi))
+            }
+        }
+    }
+    if !found { return 0u64 }
+    let len: u64 = (g_v[goal] + 1u32).to_u64()
+    if len > out.len { return 0u64 }
+    let wi: u64 = len
+    let cur: i32 = goal.to_i32()
+    while cur >= 0i32 && wi > 0u64 {
+        wi -= 1u64
+        out[wi] = cur
+        cur = p_v[cur.to_u64()]
+    }
+    len
+}
+
+/// Shortest 4-connected path backed by 4-ary `core.NumericMinHeap` (for apples-to-apples comparison vs `RadixHeap`).
+@overflow(wrap)
+pub fn GridAStar.find_4_heap(mut a: GridAStar, blocked: [u8], sx: u64, sy: u64, gx: u64, gy: u64, mut out: [i32]) -> u64 {
+    let w: u64 = a.width
+    let h: u64 = a.height
+    let total: u64 = w * h
+    if blocked.len < total || sx >= w || sy >= h || gx >= w || gy >= h { return 0u64 }
+    let start: u64 = sy * w + sx
+    let goal: u64 = gy * w + gx
+    if start >= total || goal >= total || blocked[start] != 0u8 || blocked[goal] != 0u8 { return 0u64 }
+    if start == goal {
+        if out.len > 0u64 { out[0u64] = start.to_i32(); return 1u64 }
+        return 0u64
+    }
+    let gen: u32 = a.bump_gen()
+    a.nheap.clear()
+    let g_v: [u32] = a.g_score.slice_mut(0u64, total)
+    let p_v: [i32] = a.parent.slice_mut(0u64, total)
+    let seen: [u32] = a.seen_gen.slice_mut(0u64, total)
+    let closed: [u32] = a.closed_gen.slice_mut(0u64, total)
+    let gxi: i64 = gx.to_i64()
+    let gyi: i64 = gy.to_i64()
+    seen[start] = gen
+    g_v[start] = 0u32
+    p_v[start] = -1i32
+    a.nheap.push_finite(start.to_i32(), manhattan(sx.to_i64(), sy.to_i64(), gxi, gyi).to_f64())
+    let is_p2: bool = a.is_pow2_w
+    let mask: u64 = a.stride_mask
+    let shift: u64 = a.stride_shift
+    let found: bool = false
+    while a.nheap.size() > 0u64 {
+        let u: u64 = a.nheap.pop_key().to_u64()
+        if u >= total || closed[u] == gen { continue }
+        closed[u] = gen
+        if u == goal { found = true; break }
+        let ux: u64 = if is_p2 { u & mask } else { u % w }
+        let uy: u64 = if is_p2 { u >> shift } else { u / w }
+        let next_g: u32 = g_v[u] + 1u32
+        if ux + 1u64 < w {
+            let v: u64 = u + 1u64
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.nheap.push_finite(v.to_i32(), (next_g + manhattan((ux + 1u64).to_i64(), uy.to_i64(), gxi, gyi)).to_f64())
+            }
+        }
+        if ux > 0u64 {
+            let v: u64 = u - 1u64
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.nheap.push_finite(v.to_i32(), (next_g + manhattan((ux - 1u64).to_i64(), uy.to_i64(), gxi, gyi)).to_f64())
+            }
+        }
+        if uy + 1u64 < h {
+            let v: u64 = u + w
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.nheap.push_finite(v.to_i32(), (next_g + manhattan(ux.to_i64(), (uy + 1u64).to_i64(), gxi, gyi)).to_f64())
+            }
+        }
+        if uy > 0u64 {
+            let v: u64 = u - w
+            if v < total && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.nheap.push_finite(v.to_i32(), (next_g + manhattan(ux.to_i64(), (uy - 1u64).to_i64(), gxi, gyi)).to_f64())
+            }
+        }
+    }
+    if !found { return 0u64 }
+    let len: u64 = (g_v[goal] + 1u32).to_u64()
+    if len > out.len { return 0u64 }
+    let wi: u64 = len
+    let cur: i32 = goal.to_i32()
+    while cur >= 0i32 && wi > 0u64 {
+        wi -= 1u64
+        out[wi] = cur
+        cur = p_v[cur.to_u64()]
+    }
+    len
+}
+
+/// Shortest 8-connected path with fixed-point octile cost (10 cardinal, 14 diagonal) using `RadixHeap`.
+@overflow(wrap)
+pub fn GridAStar.find_8_octile(mut a: GridAStar, blocked: [u8], sx: u64, sy: u64, gx: u64, gy: u64, mut out: [i32]) -> u32 {
+    let w: u64 = a.width
+    let h: u64 = a.height
+    let total: u64 = w * h
+    if total > 150_000_000u64 || blocked.len < total || sx >= w || sy >= h || gx >= w || gy >= h { return 0xffff_ffffu32 }
+    let start: u64 = sy * w + sx
+    let goal: u64 = gy * w + gx
+    if start >= total || goal >= total || blocked[start] != 0u8 || blocked[goal] != 0u8 { return 0xffff_ffffu32 }
+    if start == goal {
+        if out.len == 0u64 { return 0xffff_ffffu32 }
+        out[0u64] = start.to_i32()
+        return 0u32
+    }
+    let gen: u32 = a.bump_gen()
+    a.heap.clear()
+    let g_v: [u32] = a.g_score.slice_mut(0u64, total)
+    let p_v: [i32] = a.parent.slice_mut(0u64, total)
+    let seen: [u32] = a.seen_gen.slice_mut(0u64, total)
+    let closed: [u32] = a.closed_gen.slice_mut(0u64, total)
+    let gxi: i64 = gx.to_i64()
+    let gyi: i64 = gy.to_i64()
+    seen[start] = gen; g_v[start] = 0u32; p_v[start] = -1i32
+    a.heap.push_monotone(start.to_i32(), octile10(sx.to_i64(), sy.to_i64(), gxi, gyi))
+    let dxs: [i64; 8] = [1i64, -1i64, 0i64, 0i64, 1i64, 1i64, -1i64, -1i64]
+    let dys: [i64; 8] = [0i64, 0i64, 1i64, -1i64, 1i64, -1i64, 1i64, -1i64]
+    let costs: [u32; 8] = [10u32, 10u32, 10u32, 10u32, 14u32, 14u32, 14u32, 14u32]
+    let is_p2: bool = a.is_pow2_w
+    let mask: u64 = a.stride_mask
+    let shift: u64 = a.stride_shift
+    while a.heap.size() > 0u64 {
+        let u: u64 = a.heap.pop_value().to_u64()
+        if u >= total || closed[u] == gen { continue }
+        closed[u] = gen
+        if u == goal {
+            let path_len: u64 = 0u64
+            let trace: i32 = goal.to_i32()
+            while trace >= 0i32 {
+                let ti: u64 = trace.to_u64()
+                if ti >= total { break }
+                path_len += 1u64
+                trace = p_v[ti]
+            }
+            if path_len > out.len { return 0xffff_ffffu32 }
+            let wi: u64 = path_len
+            let cur: i32 = goal.to_i32()
+            while cur >= 0i32 && wi > 0u64 {
+                wi -= 1u64
+                out[wi] = cur
+                let ci: u64 = cur.to_u64()
+                if ci >= total { break }
+                cur = p_v[ci]
+            }
+            return g_v[goal]
+        }
+        let ux: i64 = (if is_p2 { u & mask } else { u % w }).to_i64()
+        let uy: i64 = (if is_p2 { u >> shift } else { u / w }).to_i64()
+        let gu: u32 = g_v[u]
+        for di in 0u64..8u64 {
+            let nx: i64 = ux + dxs[di]
+            let ny: i64 = uy + dys[di]
+            if nx < 0i64 || ny < 0i64 || nx >= w.to_i64() || ny >= h.to_i64() { continue }
+            let v: u64 = ny.to_u64() * w + nx.to_u64()
+            if v >= total || blocked[v] != 0u8 || closed[v] == gen { continue }
+            let ng: u32 = gu + costs[di]
+            if seen[v] != gen || ng < g_v[v] {
+                seen[v] = gen; g_v[v] = ng; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), ng + octile10(nx, ny, gxi, gyi))
+            }
+        }
+    }
+    0xffff_ffffu32
+}
+
+/// Goal-Bounded 4-connected A* pruning solver reusing `GridAStar` buffers + `bake_grid4_swar` AABBs.
+@overflow(wrap)
+pub fn GridAStar.find_4_goal_bounded(
+    mut a: GridAStar,
+    blocked: [u8],
+    bounds: [i16],
+    sx: u64,
+    sy: u64,
+    gx: u64,
+    gy: u64,
+    mut out: [i32],
+) -> u64 {
+    let w: u64 = a.width
+    let h: u64 = a.height
+    if w == 0u64 || h == 0u64 || w > 32_766u64 || h > 32_766u64 { return 0u64 }
+    let n: u64 = w * h
+    if blocked.len < n || bounds.len < n * 16u64 || sx >= w || sy >= h || gx >= w || gy >= h { return 0u64 }
+    let start: u64 = sy * w + sx
+    let goal: u64 = gy * w + gx
+    if start >= n || goal >= n || blocked[start] != 0u8 || blocked[goal] != 0u8 { return 0u64 }
+    if start == goal {
+        if out.len > 0u64 { out[0u64] = start.to_i32(); return 1u64 }
+        return 0u64
+    }
+    let gen: u32 = a.bump_gen()
+    a.heap.clear()
+    let g_v: [u32] = a.g_score.slice_mut(0u64, n)
+    let p_v: [i32] = a.parent.slice_mut(0u64, n)
+    let seen: [u32] = a.seen_gen.slice_mut(0u64, n)
+    let closed: [u32] = a.closed_gen.slice_mut(0u64, n)
+    let gxi: i64 = gx.to_i64()
+    let gyi: i64 = gy.to_i64()
+    let gxs: i16 = gx.to_i16()
+    let gys: i16 = gy.to_i16()
+    seen[start] = gen; g_v[start] = 0u32; p_v[start] = -1i32
+    a.heap.push_monotone(start.to_i32(), manhattan(sx.to_i64(), sy.to_i64(), gxi, gyi))
+    let is_p2: bool = a.is_pow2_w
+    let mask: u64 = a.stride_mask
+    let shift: u64 = a.stride_shift
+    let found: bool = false
+    while a.heap.size() > 0u64 {
+        let u: u64 = a.heap.pop_value().to_u64()
+        if u >= n || closed[u] == gen { continue }
+        closed[u] = gen
+        if u == goal { found = true; break }
+        let ux: u64 = if is_p2 { u & mask } else { u % w }
+        let uy: u64 = if is_p2 { u >> shift } else { u / w }
+        let next_g: u32 = g_v[u] + 1u32
+        let ubase: u64 = u * 16u64
+        if ubase + 15u64 >= bounds.len { continue }
+        if ux + 1u64 < w && gxs >= bounds[ubase] && gxs <= bounds[ubase + 1u64] && gys >= bounds[ubase + 2u64] && gys <= bounds[ubase + 3u64] {
+            let v: u64 = u + 1u64
+            if v < n && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan((ux + 1u64).to_i64(), uy.to_i64(), gxi, gyi))
+            }
+        }
+        if uy + 1u64 < h && gxs >= bounds[ubase + 4u64] && gxs <= bounds[ubase + 5u64] && gys >= bounds[ubase + 6u64] && gys <= bounds[ubase + 7u64] {
+            let v: u64 = u + w
+            if v < n && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan(ux.to_i64(), (uy + 1u64).to_i64(), gxi, gyi))
+            }
+        }
+        if ux > 0u64 && gxs >= bounds[ubase + 8u64] && gxs <= bounds[ubase + 9u64] && gys >= bounds[ubase + 10u64] && gys <= bounds[ubase + 11u64] {
+            let v: u64 = u - 1u64
+            if v < n && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan((ux - 1u64).to_i64(), uy.to_i64(), gxi, gyi))
+            }
+        }
+        if uy > 0u64 && gxs >= bounds[ubase + 12u64] && gxs <= bounds[ubase + 13u64] && gys >= bounds[ubase + 14u64] && gys <= bounds[ubase + 15u64] {
+            let v: u64 = u - w
+            if v < n && blocked[v] == 0u8 && closed[v] != gen && (seen[v] != gen || next_g < g_v[v]) {
+                seen[v] = gen; g_v[v] = next_g; p_v[v] = u.to_i32()
+                a.heap.push_monotone(v.to_i32(), next_g + manhattan(ux.to_i64(), (uy - 1u64).to_i64(), gxi, gyi))
+            }
+        }
+    }
+    if !found { return 0u64 }
+    let len: u64 = (g_v[goal] + 1u32).to_u64()
+    if len > out.len { return 0u64 }
+    let wi: u64 = len
+    let cur: i32 = goal.to_i32()
+    while cur >= 0i32 && wi > 0u64 {
+        wi -= 1u64
+        out[wi] = cur
+        cur = p_v[cur.to_u64()]
+    }
+    len
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "bench_rtree"
+    entry: "bench_rtree.main"
+    caps: [.Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "spatial" }
+    ]
+}

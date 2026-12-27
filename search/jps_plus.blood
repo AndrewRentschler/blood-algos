@@ -1,0 +1,592 @@
+// Kernel: JpsPlusPathfinder bakes 8-way straight/diagonal jump tables and searches with fixed-point 2378/3363 RadixHeap keys.
+// Reference: search/jps_plus_tests.blood#dijkstra_8way_nocc
+// Test: search/jps_plus_tests.blood#verify.compare JpsPlusPathfinder vs 8-way no-corner-cutting Dijkstra (200 trials)
+namespace search
+
+/// Exact MovingAI no-corner-cutting octile cost constants (`3363 / 2378 ≈ sqrt(2)`).
+pub const JPS_CARDINAL_COST: u32 = 2378u32
+pub const JPS_DIAGONAL_COST: u32 = 3363u32
+priv const JPS_DIAG_DIFF: u32 = 985u32
+
+priv const JPS_DIR_E: u64 = 0u64
+priv const JPS_DIR_W: u64 = 1u64
+priv const JPS_DIR_S: u64 = 2u64
+priv const JPS_DIR_N: u64 = 3u64
+priv const JPS_DIR_SE: u64 = 4u64
+priv const JPS_DIR_SW: u64 = 5u64
+priv const JPS_DIR_NE: u64 = 6u64
+priv const JPS_DIR_NW: u64 = 7u64
+
+@inline @overflow(wrap)
+pub fn jps_octile_cost(dx: i64, dy: i64) -> u32 {
+    let ax: u64 = (if dx < 0i64 { -dx } else { dx }).to_u64()
+    let ay: u64 = (if dy < 0i64 { -dy } else { dy }).to_u64()
+    if ax < ay {
+        (ax * JPS_DIAG_DIFF.to_u64() + ay * JPS_CARDINAL_COST.to_u64()).to_u32()
+    } else {
+        (ay * JPS_DIAG_DIFF.to_u64() + ax * JPS_CARDINAL_COST.to_u64()).to_u32()
+    }
+}
+
+@inline
+priv fn jps_sign(v: i64) -> i64 {
+    if v > 0i64 { 1i64 } else if v < 0i64 { -1i64 } else { 0i64 }
+}
+
+@inline
+priv fn jps_abs_i16(v: i16) -> i64 {
+    let vi: i64 = v.to_i64()
+    if vi < 0i64 { -vi } else { vi }
+}
+
+@inline
+priv fn jps_diag_dir(dx: i64, dy: i64) -> u64 {
+    if dx > 0i64 {
+        if dy > 0i64 { JPS_DIR_SE } else { JPS_DIR_NE }
+    } else {
+        if dy > 0i64 { JPS_DIR_SW } else { JPS_DIR_NW }
+    }
+}
+
+@inline @overflow(wrap)
+priv fn bake_passable(blocked: [u8], w: i64, h: i64, x: i64, y: i64) -> bool {
+    if x < 0i64 || x >= w || y < 0i64 || y >= h { return false }
+    let idx: u64 = (y * w + x).to_u64()
+    idx < blocked.len && blocked[idx] == 0u8
+}
+
+priv const MAX_JPS_CELLS: u64 = 1_000_000u64
+
+/// Offline O(W * H) JPS+ jump-distance precomputation (Rabin, GameAIPro2 Ch. 14).
+/// Packs 8 signed 16-bit jump/wall distances per cell under strict MovingAI no-corner-cutting.
+/// Caps `width * height <= 1_000_000` so worst-case `g + h <= 3.44e9 < u32::MAX` (never wraps).
+pub fn bake_jps_plus_table(width: u64, height: u64, blocked: [u8]) -> Vec<i16> fails { SearchError } {
+    bake_jps_plus_table_m(width, height, blocked, 0u8)?
+}
+
+/// Package-private JPS+ table baker for real mutation testing (`0u8` = production, `1u8` = allow diagonal corner-cutting).
+@overflow(wrap)
+priv fn bake_jps_plus_table_m(width: u64, height: u64, blocked: [u8], mut_mode: u8) -> Vec<i16> fails { SearchError } {
+    if width == 0u64 || height == 0u64 || width > 32_767u64 || height > 32_767u64 || width * height > MAX_JPS_CELLS || blocked.len < width * height {
+        fail SearchError {}
+    }
+    let size: u64 = width * height
+    let tbl_len: u64 = size * 8u64
+    let jp_mask: Vec<u8> = Vec.filled<u8>(size, 0u8)
+    let table: Vec<i16> = Vec.filled<i16>(tbl_len, 0i16)
+    let jm: [u8] = jp_mask.view_of_mut()
+    let tbl: [i16] = table.view_of_mut()
+    if jm.len < size || tbl.len < tbl_len || blocked.len < size { fail SearchError {} }
+    let wi: i64 = width.to_i64()
+    let hi: i64 = height.to_i64()
+
+    // 1. Mark primary jump points
+    for y in 0u64..height {
+        let yi: i64 = y.to_i64()
+        let row: u64 = y * width
+        for x in 0u64..width {
+            let xi: i64 = x.to_i64()
+            if !bake_passable(blocked, wi, hi, xi, yi) { continue }
+            let m: u8 = 0u8
+            let up_pass: bool = bake_passable(blocked, wi, hi, xi, yi - 1i64)
+            let dn_pass: bool = bake_passable(blocked, wi, hi, xi, yi + 1i64)
+            let lf_pass: bool = bake_passable(blocked, wi, hi, xi - 1i64, yi)
+            let rt_pass: bool = bake_passable(blocked, wi, hi, xi + 1i64, yi)
+            if lf_pass && ((!bake_passable(blocked, wi, hi, xi - 1i64, yi - 1i64) && up_pass) || (!bake_passable(blocked, wi, hi, xi - 1i64, yi + 1i64) && dn_pass)) {
+                m = m | (1u8 << 0u8)
+            }
+            if rt_pass && ((!bake_passable(blocked, wi, hi, xi + 1i64, yi - 1i64) && up_pass) || (!bake_passable(blocked, wi, hi, xi + 1i64, yi + 1i64) && dn_pass)) {
+                m = m | (1u8 << 1u8)
+            }
+            if up_pass && ((!bake_passable(blocked, wi, hi, xi - 1i64, yi - 1i64) && lf_pass) || (!bake_passable(blocked, wi, hi, xi + 1i64, yi - 1i64) && rt_pass)) {
+                m = m | (1u8 << 2u8)
+            }
+            if dn_pass && ((!bake_passable(blocked, wi, hi, xi - 1i64, yi + 1i64) && lf_pass) || (!bake_passable(blocked, wi, hi, xi + 1i64, yi + 1i64) && rt_pass)) {
+                m = m | (1u8 << 3u8)
+            }
+            let cell: u64 = row + x
+            if cell < size { jm[cell] = m }
+        }
+    }
+
+    // 2. Straight sweeps (E, W, S, N)
+    for y in 0u64..height {
+        let row: u64 = y * width
+        let count_e: i16 = -1i16
+        let seen_e: bool = false
+        let rx: u64 = width
+        while rx > 0u64 {
+            rx -= 1u64
+            let idx: u64 = row + rx
+            if idx >= size { continue }
+            let slot: u64 = (idx << 3u64) + JPS_DIR_E
+            if slot >= tbl_len { continue }
+            if blocked[idx] != 0u8 {
+                count_e = -1i16; seen_e = false; tbl[slot] = 0i16
+            } else {
+                tbl[slot] = if seen_e { count_e + 1i16 } else { -(count_e + 1i16) }
+                if (jm[idx] & 1u8) != 0u8 { count_e = 0i16; seen_e = true } else { count_e += 1i16 }
+            }
+        }
+        let count_w: i16 = -1i16
+        let seen_w: bool = false
+        for x in 0u64..width {
+            let idx: u64 = row + x
+            if idx >= size { continue }
+            let slot: u64 = (idx << 3u64) + JPS_DIR_W
+            if slot >= tbl_len { continue }
+            if blocked[idx] != 0u8 {
+                count_w = -1i16; seen_w = false; tbl[slot] = 0i16
+            } else {
+                tbl[slot] = if seen_w { count_w + 1i16 } else { -(count_w + 1i16) }
+                if (jm[idx] & 2u8) != 0u8 { count_w = 0i16; seen_w = true } else { count_w += 1i16 }
+            }
+        }
+    }
+    for x in 0u64..width {
+        let count_s: i16 = -1i16
+        let seen_s: bool = false
+        let ry: u64 = height
+        while ry > 0u64 {
+            ry -= 1u64
+            let idx: u64 = ry * width + x
+            if idx >= size { continue }
+            let slot: u64 = (idx << 3u64) + JPS_DIR_S
+            if slot >= tbl_len { continue }
+            if blocked[idx] != 0u8 {
+                count_s = -1i16; seen_s = false; tbl[slot] = 0i16
+            } else {
+                tbl[slot] = if seen_s { count_s + 1i16 } else { -(count_s + 1i16) }
+                if (jm[idx] & 4u8) != 0u8 { count_s = 0i16; seen_s = true } else { count_s += 1i16 }
+            }
+        }
+        let count_n: i16 = -1i16
+        let seen_n: bool = false
+        for y in 0u64..height {
+            let idx: u64 = y * width + x
+            if idx >= size { continue }
+            let slot: u64 = (idx << 3u64) + JPS_DIR_N
+            if slot >= tbl_len { continue }
+            if blocked[idx] != 0u8 {
+                count_n = -1i16; seen_n = false; tbl[slot] = 0i16
+            } else {
+                tbl[slot] = if seen_n { count_n + 1i16 } else { -(count_n + 1i16) }
+                if (jm[idx] & 8u8) != 0u8 { count_n = 0i16; seen_n = true } else { count_n += 1i16 }
+            }
+        }
+    }
+
+    // 3. Diagonal sweeps (SE, SW, NE, NW)
+    let d_dirs: [u64; 4] = [JPS_DIR_SE, JPS_DIR_SW, JPS_DIR_NE, JPS_DIR_NW]
+    let d_dx: [i64; 4] = [1i64, -1i64, 1i64, -1i64]
+    let d_dy: [i64; 4] = [1i64, 1i64, -1i64, -1i64]
+    let d_h: [u64; 4] = [JPS_DIR_E, JPS_DIR_W, JPS_DIR_E, JPS_DIR_W]
+    let d_v: [u64; 4] = [JPS_DIR_S, JPS_DIR_S, JPS_DIR_N, JPS_DIR_N]
+    for si in 0u64..4u64 {
+        let dir: u64 = d_dirs[si]
+        let dx: i64 = d_dx[si]
+        let dy: i64 = d_dy[si]
+        let h_dir: u64 = d_h[si]
+        let v_dir: u64 = d_v[si]
+        for yi_step in 0u64..height {
+            let y: u64 = if dy > 0i64 { height - 1u64 - yi_step } else { yi_step }
+            let yi: i64 = y.to_i64()
+            for xi_step in 0u64..width {
+                let x: u64 = if dx > 0i64 { width - 1u64 - xi_step } else { xi_step }
+                let xi: i64 = x.to_i64()
+                let nx: i64 = xi + dx
+                let ny: i64 = yi + dy
+                let diag_clear: bool = if mut_mode == 1u8 {
+                    bake_passable(blocked, wi, hi, xi, yi) && bake_passable(blocked, wi, hi, nx, ny)
+                } else {
+                    bake_passable(blocked, wi, hi, xi, yi)
+                        && bake_passable(blocked, wi, hi, nx, ny)
+                        && bake_passable(blocked, wi, hi, nx, yi)
+                        && bake_passable(blocked, wi, hi, xi, ny)
+                }
+                let val: i16 = if diag_clear {
+                    let n_base: u64 = (ny.to_u64() * width + nx.to_u64()) << 3u64
+                    if n_base + 7u64 < tbl_len {
+                        if tbl[n_base + h_dir] > 0i16 || tbl[n_base + v_dir] > 0i16 {
+                            1i16
+                        } else {
+                            let nd: i16 = tbl[n_base + dir]
+                            if nd > 0i16 { nd + 1i16 } else { nd - 1i16 }
+                        }
+                    } else {
+                        0i16
+                    }
+                } else {
+                    0i16
+                }
+                let out_slot: u64 = ((y * width + x) << 3u64) + dir
+                if out_slot < tbl_len { tbl[out_slot] = val }
+            }
+        }
+    }
+    table
+}
+
+/// Reusable zero-alloc JPS+ static 8-way grid pathfinder backed by precomputed `Int16` jump table
+/// and `search.RadixHeap` (exact MovingAI no-corner-cutting optimal paths).
+pub struct JpsPlusPathfinder {
+    pub width: u64
+    pub height: u64
+    pub cell_count: u64
+    priv is_pow2_w: bool
+    priv stride_mask: u64
+    priv stride_shift: u64
+    priv blocked: Vec<u8>
+    priv jump_table: Vec<i16>
+    priv g_score: Vec<u32>
+    priv parent: Vec<i32>
+    priv open_gen: Vec<u32>
+    priv closed_gen: Vec<u32>
+    priv heap: RadixHeap
+    priv generation: u32
+    priv last_cost: i64
+}
+
+pub fn JpsPlusPathfinder.new(width: u64, height: u64, blocked: [u8]) -> JpsPlusPathfinder fails { SearchError } {
+    let jump_table: Vec<i16> = bake_jps_plus_table(width, height, blocked)?
+    let n: u64 = width * height
+    let blk_copy: Vec<u8> = Vec.with_capacity<u8>(n)
+    for i in 0u64..n { blk_copy.push(blocked[i]) }
+    let is_pow2: bool = (width & (width - 1u64)) == 0u64
+    let mask: u64 = if is_pow2 { width - 1u64 } else { 0u64 }
+    let shift: u64 = if is_pow2 { 63u64 - std.u64.leading_zeros(width) } else { 0u64 }
+    let hcap: u64 = if n < 512u64 { if n < 16u64 { 16u64 } else { n } } else { 512u64 }
+    JpsPlusPathfinder {
+        width,
+        height,
+        cell_count: n,
+        is_pow2_w: is_pow2,
+        stride_mask: mask,
+        stride_shift: shift,
+        blocked: blk_copy,
+        jump_table,
+        g_score: Vec.filled<u32>(n, 0u32),
+        parent: Vec.filled<i32>(n, -1i32),
+        open_gen: Vec.filled<u32>(n, 0u32),
+        closed_gen: Vec.filled<u32>(n, 0u32),
+        heap: RadixHeap.new(hcap),
+        generation: 0u32,
+        last_cost: -1i64,
+    }
+}
+
+pub fn JpsPlusPathfinder.last_fixed_cost(p: JpsPlusPathfinder) -> i64 { p.last_cost }
+
+pub fn JpsPlusPathfinder.jump_table_view(p: JpsPlusPathfinder) -> [i16] { p.jump_table.view_of() }
+
+priv fn JpsPlusPathfinder.bump_gen(mut p: JpsPlusPathfinder) -> u32 {
+    if p.generation == 0xffff_fffeu32 {
+        let og: [u32] = p.open_gen.view_of_mut()
+        let cg: [u32] = p.closed_gen.view_of_mut()
+        for i in 0u64..og.len { og[i] = 0u32; cg[i] = 0u32 }
+        p.generation = 1u32
+    } else {
+        p.generation += 1u32
+    }
+    p.generation
+}
+
+@inline @overflow(wrap)
+priv fn jps_cell_index(w: u64, is_p2: bool, shift: u64, x: i64, y: i64) -> u64 {
+    if is_p2 { (y.to_u64() << shift) | x.to_u64() } else { y.to_u64() * w + x.to_u64() }
+}
+
+@inline
+priv fn jps_passable(blk: [u8], w: u64, h: u64, is_p2: bool, shift: u64, x: i64, y: i64) -> bool {
+    if x < 0i64 || y < 0i64 || x >= w.to_i64() || y >= h.to_i64() { return false }
+    let idx: u64 = jps_cell_index(w, is_p2, shift, x, y)
+    idx < blk.len && blk[idx] == 0u8
+}
+
+@inline @overflow(wrap)
+priv fn jps_relax(
+    cur_idx: i32,
+    cur_x: i64,
+    cur_y: i64,
+    cur_g: u32,
+    gx: i64,
+    gy: i64,
+    jx: i64,
+    jy: i64,
+    w: u64,
+    is_p2: bool,
+    shift: u64,
+    gen: u32,
+    mut g_v: [u32],
+    mut p_v: [i32],
+    mut og: [u32],
+    cg: [u32],
+    mut heap: RadixHeap,
+) {
+    let j_idx: u64 = jps_cell_index(w, is_p2, shift, jx, jy)
+    if j_idx >= cg.len || j_idx >= og.len || j_idx >= g_v.len || j_idx >= p_v.len { return }
+    if cg[j_idx] == gen { return }
+    let next_g: u32 = cur_g + jps_octile_cost(jx - cur_x, jy - cur_y)
+    if og[j_idx] == gen && next_g >= g_v[j_idx] { return }
+    og[j_idx] = gen
+    g_v[j_idx] = next_g
+    p_v[j_idx] = cur_idx
+    heap.push_monotone(j_idx.to_i32(), next_g + jps_octile_cost(gx - jx, gy - jy))
+}
+
+@inline @overflow(wrap)
+priv fn jps_try_cardinal(
+    dir: u64,
+    cur_idx: i32,
+    cur_x: i64,
+    cur_y: i64,
+    cur_g: u32,
+    cur_base: u64,
+    gx: i64,
+    gy: i64,
+    w: u64,
+    is_p2: bool,
+    shift: u64,
+    gen: u32,
+    tbl: [i16],
+    mut g_v: [u32],
+    mut p_v: [i32],
+    mut og: [u32],
+    cg: [u32],
+    mut heap: RadixHeap,
+) {
+    let slot: u64 = cur_base + dir
+    if slot >= tbl.len { return }
+    let jd: i16 = tbl[slot]
+    let dx: i64 = if dir == JPS_DIR_E { 1i64 } else if dir == JPS_DIR_W { -1i64 } else { 0i64 }
+    let dy: i64 = if dir == JPS_DIR_S { 1i64 } else if dir == JPS_DIR_N { -1i64 } else { 0i64 }
+    let g_steps: i64 = if dx != 0i64 {
+        if cur_y == gy { (gx - cur_x) * dx } else { 0i64 }
+    } else {
+        if cur_x == gx { (gy - cur_y) * dy } else { 0i64 }
+    }
+    if g_steps > 0i64 && g_steps <= jps_abs_i16(jd) {
+        jps_relax(cur_idx, cur_x, cur_y, cur_g, gx, gy, gx, gy, w, is_p2, shift, gen, mut g_v, mut p_v, mut og, cg, mut heap)
+        return
+    }
+    if jd > 0i16 {
+        let jdi: i64 = jd.to_i64()
+        jps_relax(cur_idx, cur_x, cur_y, cur_g, gx, gy, cur_x + dx * jdi, cur_y + dy * jdi, w, is_p2, shift, gen, mut g_v, mut p_v, mut og, cg, mut heap)
+    }
+}
+
+@inline @overflow(wrap)
+priv fn jps_try_diag(
+    dir: u64,
+    cur_idx: i32,
+    cur_x: i64,
+    cur_y: i64,
+    cur_g: u32,
+    cur_base: u64,
+    gx: i64,
+    gy: i64,
+    w: u64,
+    is_p2: bool,
+    shift: u64,
+    gen: u32,
+    tbl: [i16],
+    mut g_v: [u32],
+    mut p_v: [i32],
+    mut og: [u32],
+    cg: [u32],
+    mut heap: RadixHeap,
+) {
+    let slot: u64 = cur_base + dir
+    if slot >= tbl.len { return }
+    let jd: i16 = tbl[slot]
+    if jd == 0i16 { return }
+    let dx: i64 = if dir == JPS_DIR_SE || dir == JPS_DIR_NE { 1i64 } else { -1i64 }
+    let dy: i64 = if dir == JPS_DIR_SE || dir == JPS_DIR_SW { 1i64 } else { -1i64 }
+    let diff_x: i64 = (gx - cur_x) * dx
+    let diff_y: i64 = (gy - cur_y) * dy
+    if diff_x > 0i64 && diff_y > 0i64 {
+        let min_d: i64 = if diff_x < diff_y { diff_x } else { diff_y }
+        if min_d <= jps_abs_i16(jd) {
+            jps_relax(cur_idx, cur_x, cur_y, cur_g, gx, gy, cur_x + dx * min_d, cur_y + dy * min_d, w, is_p2, shift, gen, mut g_v, mut p_v, mut og, cg, mut heap)
+            return
+        }
+    }
+    if jd > 0i16 {
+        let jdi: i64 = jd.to_i64()
+        jps_relax(cur_idx, cur_x, cur_y, cur_g, gx, gy, cur_x + dx * jdi, cur_y + dy * jdi, w, is_p2, shift, gen, mut g_v, mut p_v, mut og, cg, mut heap)
+    }
+}
+
+@overflow(wrap)
+priv fn JpsPlusPathfinder.run_search(mut p: JpsPlusPathfinder, sx: i64, sy: i64, gx: i64, gy: i64) -> bool {
+    p.last_cost = -1i64
+    let w: u64 = p.width
+    let h: u64 = p.height
+    let n: u64 = p.cell_count
+    let is_p2: bool = p.is_pow2_w
+    let mask: u64 = p.stride_mask
+    let shift: u64 = p.stride_shift
+    let blk: [u8] = p.blocked.view_of()
+    if !jps_passable(blk, w, h, is_p2, shift, sx, sy) || !jps_passable(blk, w, h, is_p2, shift, gx, gy) {
+        return false
+    }
+    let gen: u32 = p.bump_gen()
+    p.heap.clear()
+    let start_idx: u64 = jps_cell_index(w, is_p2, shift, sx, sy)
+    let goal_idx: u64 = jps_cell_index(w, is_p2, shift, gx, gy)
+    let tbl: [i16] = p.jump_table.view_of()
+    let g_v: [u32] = p.g_score.slice_mut(0u64, n)
+    let p_v: [i32] = p.parent.slice_mut(0u64, n)
+    let og: [u32] = p.open_gen.slice_mut(0u64, n)
+    let cg: [u32] = p.closed_gen.slice_mut(0u64, n)
+    if start_idx >= n || goal_idx >= n || blk.len < n || tbl.len < n * 8u64 {
+        return false
+    }
+    og[start_idx] = gen
+    g_v[start_idx] = 0u32
+    p_v[start_idx] = -1i32
+    p.heap.push_monotone(start_idx.to_i32(), jps_octile_cost(gx - sx, gy - sy))
+    let found: bool = false
+    while p.heap.size() > 0u64 {
+        let u_i: i32 = p.heap.pop_value()
+        let u: u64 = u_i.to_u64()
+        if u >= n || cg[u] == gen { continue }
+        cg[u] = gen
+        if u == goal_idx { found = true; break }
+        let cx: i64 = (if is_p2 { u & mask } else { u % w }).to_i64()
+        let cy: i64 = (if is_p2 { u >> shift } else { u / w }).to_i64()
+        let cg_u: u32 = g_v[u]
+        let cbase: u64 = u << 3u64
+        let par_i: i32 = p_v[u]
+        if par_i < 0i32 {
+            jps_try_cardinal(JPS_DIR_E, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_cardinal(JPS_DIR_W, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_cardinal(JPS_DIR_S, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_cardinal(JPS_DIR_N, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_diag(JPS_DIR_SE, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_diag(JPS_DIR_SW, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_diag(JPS_DIR_NE, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_diag(JPS_DIR_NW, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            continue
+        }
+        let pu: u64 = par_i.to_u64()
+        let px: i64 = (if is_p2 { pu & mask } else { pu % w }).to_i64()
+        let py: i64 = (if is_p2 { pu >> shift } else { pu / w }).to_i64()
+        let dx: i64 = jps_sign(cx - px)
+        let dy: i64 = jps_sign(cy - py)
+        if dx != 0i64 && dy != 0i64 {
+            jps_try_cardinal(if dx > 0i64 { JPS_DIR_E } else { JPS_DIR_W }, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_cardinal(if dy > 0i64 { JPS_DIR_S } else { JPS_DIR_N }, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            jps_try_diag(jps_diag_dir(dx, dy), u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+        } else if dx != 0i64 {
+            let ahead: bool = jps_passable(blk, w, h, is_p2, shift, cx + dx, cy)
+            if ahead {
+                jps_try_cardinal(if dx > 0i64 { JPS_DIR_E } else { JPS_DIR_W }, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            }
+            if !jps_passable(blk, w, h, is_p2, shift, cx - dx, cy - 1i64) && jps_passable(blk, w, h, is_p2, shift, cx, cy - 1i64) {
+                jps_try_cardinal(JPS_DIR_N, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+                if ahead { jps_try_diag(jps_diag_dir(dx, -1i64), u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap) }
+            }
+            if !jps_passable(blk, w, h, is_p2, shift, cx - dx, cy + 1i64) && jps_passable(blk, w, h, is_p2, shift, cx, cy + 1i64) {
+                jps_try_cardinal(JPS_DIR_S, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+                if ahead { jps_try_diag(jps_diag_dir(dx, 1i64), u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap) }
+            }
+        } else {
+            let ahead: bool = jps_passable(blk, w, h, is_p2, shift, cx, cy + dy)
+            if ahead {
+                jps_try_cardinal(if dy > 0i64 { JPS_DIR_S } else { JPS_DIR_N }, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+            }
+            if !jps_passable(blk, w, h, is_p2, shift, cx - 1i64, cy - dy) && jps_passable(blk, w, h, is_p2, shift, cx - 1i64, cy) {
+                jps_try_cardinal(JPS_DIR_W, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+                if ahead { jps_try_diag(jps_diag_dir(-1i64, dy), u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap) }
+            }
+            if !jps_passable(blk, w, h, is_p2, shift, cx + 1i64, cy - dy) && jps_passable(blk, w, h, is_p2, shift, cx + 1i64, cy) {
+                jps_try_cardinal(JPS_DIR_E, u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap)
+                if ahead { jps_try_diag(jps_diag_dir(1i64, dy), u_i, cx, cy, cg_u, cbase, gx, gy, w, is_p2, shift, gen, tbl, mut g_v, mut p_v, mut og, cg, mut p.heap) }
+            }
+        }
+    }
+    if found { p.last_cost = g_v[goal_idx].to_i64() }
+    found
+}
+
+/// Zero-allocation jump-point query writing `[x0, y0, ...]` into `out_xy`. Returns waypoint count or `-1`.
+pub fn JpsPlusPathfinder.find_jump_points_into(mut p: JpsPlusPathfinder, sx: i64, sy: i64, gx: i64, gy: i64, mut out_xy: [i32]) -> i64 {
+    if !p.run_search(sx, sy, gx, gy) { return -1i64 }
+    let w: u64 = p.width
+    let is_p2: bool = p.is_pow2_w
+    let mask: u64 = p.stride_mask
+    let shift: u64 = p.stride_shift
+    let p_v: [i32] = p.parent.view_of()
+    let goal_idx: i32 = jps_cell_index(w, is_p2, shift, gx, gy).to_i32()
+    let count: u64 = 0u64
+    let cur: i32 = goal_idx
+    while cur >= 0i32 { count += 1u64; cur = p_v[cur.to_u64()] }
+    if count * 2u64 > out_xy.len { p.last_cost = -1i64; return -1i64 }
+    let wi: u64 = count * 2u64
+    cur = goal_idx
+    while cur >= 0i32 {
+        wi -= 2u64
+        let u: u64 = cur.to_u64()
+        out_xy[wi] = (if is_p2 { u & mask } else { u % w }).to_i32()
+        out_xy[wi + 1u64] = (if is_p2 { u >> shift } else { u / w }).to_i32()
+        cur = p_v[u]
+    }
+    count.to_i64()
+}
+
+/// Zero-allocation full-cell path writing `[x0, y0, ...]` into `out_xy`. Returns cell count or `-1`.
+pub fn JpsPlusPathfinder.find_path_into(mut p: JpsPlusPathfinder, sx: i64, sy: i64, gx: i64, gy: i64, mut out_xy: [i32]) -> i64 {
+    if !p.run_search(sx, sy, gx, gy) { return -1i64 }
+    let w: u64 = p.width
+    let is_p2: bool = p.is_pow2_w
+    let mask: u64 = p.stride_mask
+    let shift: u64 = p.stride_shift
+    let p_v: [i32] = p.parent.view_of()
+    let goal_idx: i32 = jps_cell_index(w, is_p2, shift, gx, gy).to_i32()
+    let total: u64 = 1u64
+    let cur: i32 = goal_idx
+    while cur >= 0i32 {
+        let par: i32 = p_v[cur.to_u64()]
+        if par < 0i32 { break }
+        let au: u64 = cur.to_u64()
+        let bu: u64 = par.to_u64()
+        let ax: i64 = (if is_p2 { au & mask } else { au % w }).to_i64()
+        let ay: i64 = (if is_p2 { au >> shift } else { au / w }).to_i64()
+        let bx: i64 = (if is_p2 { bu & mask } else { bu % w }).to_i64()
+        let by: i64 = (if is_p2 { bu >> shift } else { bu / w }).to_i64()
+        let dx: i64 = if ax >= bx { ax - bx } else { bx - ax }
+        let dy: i64 = if ay >= by { ay - by } else { by - ay }
+        total += (if dx > dy { dx } else { dy }).to_u64()
+        cur = par
+    }
+    if total * 2u64 > out_xy.len { p.last_cost = -1i64; return -1i64 }
+    let wi: u64 = total * 2u64
+    cur = goal_idx
+    while cur >= 0i32 {
+        let par: i32 = p_v[cur.to_u64()]
+        let au: u64 = cur.to_u64()
+        let x: i64 = (if is_p2 { au & mask } else { au % w }).to_i64()
+        let y: i64 = (if is_p2 { au >> shift } else { au / w }).to_i64()
+        if par < 0i32 {
+            wi -= 2u64
+            out_xy[wi] = x.to_i32()
+            out_xy[wi + 1u64] = y.to_i32()
+            break
+        }
+        let bu: u64 = par.to_u64()
+        let fx: i64 = (if is_p2 { bu & mask } else { bu % w }).to_i64()
+        let fy: i64 = (if is_p2 { bu >> shift } else { bu / w }).to_i64()
+        let dx: i64 = jps_sign(fx - x)
+        let dy: i64 = jps_sign(fy - y)
+        while x != fx || y != fy {
+            wi -= 2u64
+            out_xy[wi] = x.to_i32()
+            out_xy[wi + 1u64] = y.to_i32()
+            x += dx
+            y += dy
+        }
+        cur = par
+    }
+    total.to_i64()
+}

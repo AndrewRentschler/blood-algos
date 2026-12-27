@@ -1,0 +1,149 @@
+namespace geo
+
+test "orient2d, in_circle2d, and delaunay_triangulate handle cocircular, collinear, and UTM 1e7 points" {
+    // Exact cocircular square -> in_circle2d == 0.0
+    assert in_circle2d(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0) == 0.0
+    // Strictly inside
+    assert in_circle2d(0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 1.0, 0.5) > 0.0
+    // UTM 1e7 offset nearly-collinear points (exact BigInt fallback)
+    let off: f64 = 1e7
+    assert orient2d(off, off, off + 1.0, off + 1.0, off + 2.0, off + 2.0) == 0.0
+    assert orient2d(off, off, off + 1.0, off + 1.0, off + 2.0, off + 2.0 + 1e-8) > 0.0
+
+    // Collinear points -> empty triangulation
+    let col: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0]
+    let col_res = delaunay_triangulate(col.view_of())
+    assert col_res.triangles.is_empty()
+
+    // 4x4 cocircular regular grid -> 18 triangles, exact empty-circle property
+    let grid: Vec<f64> = Vec.new<f64>()
+    for y in 0u64..4u64 {
+        for x in 0u64..4u64 {
+            grid.push(off + x.to_f64())
+            grid.push(off + y.to_f64())
+        }
+    }
+    let g_res = delaunay_triangulate(grid.view_of())
+    assert g_res.triangles.len() == 18u64 * 3u64
+    assert g_res.hull.len() == 12u64
+    assert verify_delaunay_mesh(grid.view_of(), g_res)
+    let vc: Vec<f64> = voronoi_circumcenters(grid.view_of(), g_res.triangles.view_of())
+    assert vc.len() == 18u64 * 2u64
+
+    // Extreme scale (~1e200): squared deltas overflow f64 unscaled, must triangulate & pass empty-circle invariant
+    let huge: Vec<f64> = [0.0, 0.0, 1e200, 0.0, 0.0, 1e200, 1e200, 1e200]
+    let h_res = delaunay_triangulate(huge.view_of())
+    assert h_res.triangles.len() == 6u64 && verify_delaunay_mesh(huge.view_of(), h_res)
+    let h_vc: Vec<f64> = voronoi_circumcenters(huge.view_of(), h_res.triangles.view_of())
+    assert h_vc.len() == 4u64 && std.f64.is_finite(h_vc[0u64]) && std.f64.abs(h_vc[0u64] - 5e199) <= 1e186
+
+    // Tiny scale (~1e-165): squared deltas underflow to 0.0 unscaled, must triangulate & pass empty-circle invariant
+    let tiny: Vec<f64> = [0.0, 0.0, 1e-165, 0.0, 0.0, 1e-165, 1e-165, 1e-165]
+    let t_res = delaunay_triangulate(tiny.view_of())
+    assert t_res.triangles.len() == 6u64 && verify_delaunay_mesh(tiny.view_of(), t_res)
+
+    // Voronoi guards: malformed length -> empty; collinear / OOB triangle -> NaN (no panic/Inf)
+    let bad_len: Vec<u32> = [0u32, 1u32]
+    assert voronoi_circumcenters(col.view_of(), bad_len.view_of()).is_empty()
+    let deg_tri: Vec<u32> = [0u32, 1u32, 2u32, 0u32, 1u32, 99u32]
+    let deg_vc: Vec<f64> = voronoi_circumcenters(col.view_of(), deg_tri.view_of())
+    assert deg_vc.len() == 4u64 && !std.f64.is_finite(deg_vc[0u64]) && !std.f64.is_finite(deg_vc[2u64])
+
+    // Degenerate inputs: 0, 1, 2 points, all duplicates, all NaN, mixed finite + NaN
+    let empty_pts: Vec<f64> = Vec.new<f64>()
+    let p1: Vec<f64> = [1.0, 2.0]
+    let p2: Vec<f64> = [1.0, 2.0, 3.0, 4.0]
+    let pdup: Vec<f64> = [5.0, 5.0, 5.0, 5.0, 5.0, 5.0]
+    let pnan: Vec<f64> = [std.f64.NAN, 0.0, 1.0, std.f64.NAN, std.f64.INFINITY, 2.0]
+    assert delaunay_triangulate(empty_pts.view_of()).triangles.is_empty()
+    assert delaunay_triangulate(p1.view_of()).triangles.is_empty()
+    assert delaunay_triangulate(p2.view_of()).triangles.is_empty()
+    assert delaunay_triangulate(pdup.view_of()).triangles.is_empty()
+    assert delaunay_triangulate(pnan.view_of()).triangles.is_empty()
+    let mixed: Vec<f64> = [0.0, 0.0, 2.0, 0.0, std.f64.NAN, 5.0, 1.0, 2.0]
+    let m_res = delaunay_triangulate(mixed.view_of())
+    assert m_res.triangles.len() == 3u64 && verify_delaunay_mesh(mixed.view_of(), m_res)
+    // Non-vacuity: empty or truncated partial DelaunayResult MUST fail verify_delaunay_mesh
+    let fake_empty = DelaunayResult { triangles: Vec.new<u32>(), halfedges: Vec.new<i32>(), hull: Vec.new<u32>() }
+    assert !verify_delaunay_mesh(mixed.view_of(), fake_empty)
+    let sq4: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0]
+    let trunc_mesh = DelaunayResult {
+        triangles: [0u32, 1u32, 2u32],
+        halfedges: [-1i32, -1i32, -1i32],
+        hull: [0u32, 1u32, 2u32],
+    }
+    assert !verify_delaunay_mesh(sq4.view_of(), trunc_mesh)
+    // Regression: in_circle2d rejects fast float filter when 2nd-degree subnormal error could be amplified by large cofactor
+    let big_a: f64 = 1073741824.0 // 2^30 (ap = 2^60)
+    let tin: f64 = std.f64.from_bits(0x1fc0_0000_0000_0000u64) // 2^-515 (~1e-155, ex*fy ~ 2^-1030 subnormal)
+    let tin2: f64 = std.f64.from_bits(0x1fc0_0000_0000_0001u64) // 2^-515 + 1 ULP
+    let ic_fast: f64 = in_circle2d(big_a, 0.0, tin, tin, tin, tin2, 0.0, 0.0)
+    let ic_ex: f64 = in_circle2d_exact(big_a, 0.0, tin, tin, tin, tin2, 0.0, 0.0)
+    assert (ic_fast > 0.0 && ic_ex > 0.0) || (ic_fast < 0.0 && ic_ex < 0.0) || (ic_fast == 0.0 && ic_ex == 0.0)
+    // Regression: nearly-collinear seed with huge finite circumcenter (~1e160) must keep finite radial sort order & triangulate all interior points
+    let near_col: Vec<f64> = [
+        0.0, 0.0,
+        1.0, 0.0,
+        2.0, 1e-160,
+        -10.0, -10.0,
+        10.0, -10.0,
+        10.0, 10.0,
+        -10.0, 10.0,
+        0.5, 2.0,
+    ]
+    let nc_res = delaunay_triangulate(near_col.view_of())
+    assert nc_res.triangles.len() >= 18u64 && verify_delaunay_mesh(near_col.view_of(), nc_res)
+    // Regression: MIN_SUBNORMAL (2^-1074) non-collinear triangle must not underflow half_span or voronoi_circumcenters
+    let sub1: f64 = 4.9406564584124654e-324
+    let min_sub_tri: Vec<f64> = [0.0, 0.0, sub1, 0.0, 0.0, sub1]
+    let ms_res = delaunay_triangulate(min_sub_tri.view_of())
+    assert ms_res.triangles.len() == 3u64 && verify_delaunay_mesh(min_sub_tri.view_of(), ms_res)
+    let ms_vc: Vec<f64> = voronoi_circumcenters(min_sub_tri.view_of(), ms_res.triangles.view_of())
+    assert ms_vc.len() == 2u64 && std.f64.is_finite(ms_vc[0u64]) && std.f64.is_finite(ms_vc[1u64])
+    // Regression: cubic underflow in voronoi_circumcenters at 1e-110 (bl=1e-220, ey*bl=1e-330) + 2*MIN_SUBNORMAL + ±1e308
+    let tiny_tri: Vec<f64> = [0.0, 0.0, 1e-110, 0.0, 0.0, 1e-110]
+    let tiny_res = delaunay_triangulate(tiny_tri.view_of())
+    assert tiny_res.triangles.len() == 3u64
+    let tiny_vc: Vec<f64> = voronoi_circumcenters(tiny_tri.view_of(), tiny_res.triangles.view_of())
+    assert tiny_vc.len() == 2u64 && std.f64.abs(tiny_vc[0u64] - 0.5e-110) <= 1e-124 && std.f64.abs(tiny_vc[1u64] - 0.5e-110) <= 1e-124
+    let sub2_tri: Vec<f64> = [0.0, 0.0, sub1 * 2.0, 0.0, 0.0, sub1 * 2.0]
+    let sub2_res = delaunay_triangulate(sub2_tri.view_of())
+    let sub2_vc: Vec<f64> = voronoi_circumcenters(sub2_tri.view_of(), sub2_res.triangles.view_of())
+    assert sub2_vc.len() == 2u64 && sub2_vc[0u64] == sub1 && sub2_vc[1u64] == sub1
+    let big_tri: Vec<f64> = [-1e308, -1e308, 1e308, -1e308, -1e308, 1e308]
+    let big_res = delaunay_triangulate(big_tri.view_of())
+    let big_vc: Vec<f64> = voronoi_circumcenters(big_tri.view_of(), big_res.triangles.view_of())
+    assert big_vc.len() == 2u64 && big_vc[0u64] == 0.0 && big_vc[1u64] == 0.0
+    // Regression: extreme aspect-ratio sliver triangles (1:1e100 & 1:1e423) must not underflow cubic/quadratic terms
+    let sliv1: Vec<f64> = [0.0, 0.0, 1e-100, 0.0, 0.0, 1e-200]
+    let t012: Vec<u32> = [0u32, 1u32, 2u32]
+    let sv1: Vec<f64> = voronoi_circumcenters(sliv1.view_of(), t012.view_of())
+    assert sv1.len() == 2u64 && std.f64.abs(sv1[0u64] - 0.5e-100) <= 1e-114 && std.f64.abs(sv1[1u64] - 0.5e-200) <= 1e-214
+    let sliv2: Vec<f64> = [0.0, 0.0, 1e100, 0.0, 0.0, sub1 * 2.0]
+    let sv2: Vec<f64> = voronoi_circumcenters(sliv2.view_of(), t012.view_of())
+    assert sv2.len() == 2u64 && std.f64.abs(sv2[0u64] - 0.5e100) <= 1e86 && sv2[1u64] == sub1
+}
+
+priv fn mut_check_orient2d_exact(step: u64, mut_mode: u8) -> bool {
+    // 1) Catastrophic cancellation: ay = 0.5 + (1+step)*2^-52 loses perturbation in (ay - 24.0) == -23.5,
+    //    so naive float returns 0.0 while exact BigInt returns +1.0 (> 0).
+    // 2) Underflow: tiny = (1+step)*1e-200 underflows tiny*tiny to 0.0 in naive float while exact returns +1.0.
+    let eps: f64 = std.f64.from_bits(0x3cb0_0000_0000_0000u64) * (1u64 + (step % 6u64)).to_f64()
+    let tiny: f64 = (1u64 + step).to_f64() * 1e-200
+    orient2d_m(0.5, 0.5 + eps, 12.0, 12.0, 24.0, 24.0, mut_mode) > 0.0
+        && orient2d_m(0.0, 0.0, tiny, 0.0, 0.0, tiny, mut_mode) > 0.0
+}
+
+test "package-private real mutation gate: orient2d exact BigInt fallback killed" {
+    assert mut_check_orient2d_exact(0u64, 0u8)
+    let m = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 25u64, trials: 20u64, name: "mut_orient2d_no_bigint" },
+        |mut t| t.uint_span(0u64, 10u64),
+        |k| mut_check_orient2d_exact(k, 1u8),
+        |k| mut_check_orient2d_exact(k, 0u8),
+    )
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("delaunay_orient2d_no_exact_fallback", m, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+    ]
+    assert verify.all_break(checks) is Result.Ok(_)
+}

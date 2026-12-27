@@ -1,0 +1,161 @@
+namespace grids
+
+priv fn brute_edt_sq(blocked: [u8], w: u64, h: u64) -> Vec<f64> {
+    let n: u64 = w * h
+    let out: Vec<f64> = Vec.filled<f64>(n, std.f64.INFINITY)
+    let ov: [f64] = out.view_of_mut()
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let best: f64 = std.f64.INFINITY
+            for by in 0u64..h {
+                for bx in 0u64..w {
+                    if blocked[by * w + bx] != 0u8 {
+                        let dx: f64 = x.to_f64() - bx.to_f64()
+                        let dy: f64 = y.to_f64() - by.to_f64()
+                        let d2: f64 = dx * dx + dy * dy
+                        if d2 < best { best = d2 }
+                    }
+                }
+            }
+            ov[y * w + x] = best
+        }
+    }
+    out
+}
+
+test "euclidean_distance_transform_sq matches brute force on non-square, empty, and full grids" {
+    let w: u64 = 13u64
+    let h: u64 = 9u64
+    let rng = core.Prng.new(0x1234_5678u32)
+    let blocked: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    for i in 0u64..(w * h) {
+        if rng.next_int(7u32) == 0u32 { blocked[i] = 1u8 }
+    }
+    let got: Vec<f64> = euclidean_distance_transform_sq(blocked.view_of(), w, h)
+    let exp: Vec<f64> = brute_edt_sq(blocked.view_of(), w, h)
+    assert got.len() == exp.len()
+    for i in 0u64..(w * h) { assert got[i] == exp[i] }
+
+    // All open -> INFINITY
+    let open: Vec<u8> = Vec.filled<u8>(12u64, 0u8)
+    let d_open: Vec<f64> = euclidean_distance_transform_sq(open.view_of(), 4u64, 3u64)
+    for i in 0u64..12u64 { assert !std.f64.is_finite(d_open[i]) }
+
+    // All blocked -> 0.0
+    let full: Vec<u8> = Vec.filled<u8>(12u64, 1u8)
+    let d_full: Vec<f64> = euclidean_distance_transform_sq(full.view_of(), 4u64, 3u64)
+    for i in 0u64..12u64 { assert d_full[i] == 0.0 }
+
+    // Inflation & region labeling (diagonal connects diagonal corners)
+    let cross: Vec<u8> = [0u8, 1u8, 1u8, 0u8]
+    let r4 = label_grid_regions(cross.view_of(), 2u64, 2u64, false)
+    assert r4.region_count == 2u64 && r4.labels[0u64] == 0i32 && r4.labels[3u64] == 1i32
+    let r8 = label_grid_regions(cross.view_of(), 2u64, 2u64, true)
+    assert r8.region_count == 1u64 && r8.labels[0u64] == 0i32 && r8.labels[3u64] == 0i32
+    let inf_mask: Vec<u8> = inflate_obstacles_by_radius(got.view_of(), 2.0)
+    assert inf_mask.len() == w * h
+}
+
+test "parabolic_envelope_2d matches brute force over weighted surfaces" {
+    let w: u64 = 7u64
+    let h: u64 = 5u64
+    let rng = core.Prng.new(0x9e37_79b9u32)
+    let cost: Vec<f64> = Vec.filled<f64>(w * h, 0.0)
+    for i in 0u64..(w * h) {
+        cost[i] = if rng.next_int(3u32) == 0u32 { std.f64.INFINITY } else { rng.next_int(25u32).to_f64() * 0.5 }
+    }
+    let got: Vec<f64> = parabolic_envelope_2d(cost.view_of(), w, h)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let best: f64 = std.f64.INFINITY
+            for py in 0u64..h {
+                for px in 0u64..w {
+                    let c: f64 = cost[py * w + px]
+                    if std.f64.is_finite(c) {
+                        let dx: f64 = x.to_f64() - px.to_f64()
+                        let dy: f64 = y.to_f64() - py.to_f64()
+                        let val: f64 = dx * dx + dy * dy + c
+                        if val < best { best = val }
+                    }
+                }
+            }
+            assert std.f64.abs(got[y * w + x] - best) <= 1e-12 || (!std.f64.is_finite(got[y * w + x]) && !std.f64.is_finite(best))
+        }
+    }
+
+    // -INFINITY propagates everywhere
+    let neg_f: Vec<f64> = [5.0, std.f64.NEG_INFINITY, 1.0]
+    let neg_out: Vec<f64> = Vec.filled<f64>(3u64, 0.0)
+    distance_transform_1d(neg_f.view_of(), mut neg_out.view_of_mut(), 3u64)
+    for i in 0u64..3u64 { assert neg_out[i] < 0.0 && !std.f64.is_finite(neg_out[i]) }
+
+    // Large finite baseline (1e18): `(fq - f[vk]) + (qf^2 - vkf^2)` preserves parabola intersection
+    let big_f: Vec<f64> = [1e18, 1e18 + 1e6, 1e18]
+    let big_out: Vec<f64> = Vec.filled<f64>(3u64, 0.0)
+    distance_transform_1d(big_f.view_of(), mut big_out.view_of_mut(), 3u64)
+    assert big_out[0u64] == 1e18 && big_out[1u64] == 1e18 && big_out[2u64] == 1e18
+
+    // Overflowing dimensions (width * height > i32::MAX or u64::MAX) return empty cleanly without trapping
+    let dummy_u8: Vec<u8> = [0u8]
+    let dummy_f64: Vec<f64> = [0.0]
+    assert euclidean_distance_transform_sq(dummy_u8.view_of(), 0x1_0000_0000u64, 0x1_0000_0000u64).len() == 0u64
+    assert parabolic_envelope_2d(dummy_f64.view_of(), 100_000u64, 100_000u64).len() == 0u64
+    assert label_grid_regions(dummy_u8.view_of(), 0x1_0000_0000u64, 0x1_0000_0000u64, false).region_count == 0u64
+
+    // Edge cases: 1x1 open/blocked grids, negative clearance radius, NaN cost cell
+    let one_open: Vec<u8> = [0u8]
+    let one_blk: Vec<u8> = [1u8]
+    let d1o: Vec<f64> = euclidean_distance_transform_sq(one_open.view_of(), 1u64, 1u64)
+    let d1b: Vec<f64> = euclidean_distance_transform_sq(one_blk.view_of(), 1u64, 1u64)
+    assert d1o.len() == 1u64 && !std.f64.is_finite(d1o[0u64])
+    assert d1b.len() == 1u64 && d1b[0u64] == 0.0
+    let inf_neg: Vec<u8> = inflate_obstacles_by_radius(d1o.view_of(), -5.0)
+    assert inf_neg.len() == 1u64 && inf_neg[0u64] == 0u8
+    let nan_f: Vec<f64> = [std.f64.NAN, 2.0, std.f64.NAN]
+    let nan_out: Vec<f64> = Vec.filled<f64>(3u64, 0.0)
+    distance_transform_1d(nan_f.view_of(), mut nan_out.view_of_mut(), 3u64)
+    assert nan_out[0u64] == 3.0 && nan_out[1u64] == 2.0 && nan_out[2u64] == 3.0
+}
+
+priv fn mut_check_edt_cancel(offset: u64, mut_mode: u8) -> bool {
+    // base = 2^53 + 4*offset has ulp = 2.0 and even LSB:
+    //   f[1] + 1^2 = base + 1 rounds DOWN to base (error -1),
+    //   f[3] + 3^2 = base + 11 rounds UP to base + 12 (error +1).
+    // Naive s = (12 - 0)/4 = 3.0 misassigns q=3 to v=1 (base + 4) instead of v=3 (base + 2);
+    // cancellation-safe s = ((2 - 0) + (9 - 1))/4 = 2.5 assigns q=3 to v=3 (base + 2).
+    let base: f64 = 9007199254740992.0 + (offset * 4u64).to_f64()
+    let f: Vec<f64> = [std.f64.INFINITY, base, std.f64.INFINITY, base + 2.0]
+    let out: Vec<f64> = Vec.filled<f64>(4u64, 0.0)
+    let v: Vec<i32> = Vec.filled<i32>(4u64, 0i32)
+    let z: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    distance_transform_1d_m(f.view_of(), mut out.view_of_mut(), 4u64, mut v.view_of_mut(), mut z.view_of_mut(), mut_mode)
+    out[3u64] == base + 2.0
+}
+
+test "package-private real mutation gate: EDT parabola cancellation killed" {
+    assert mut_check_edt_cancel(0u64, 0u8)
+    let m = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 21u64, trials: 20u64, name: "mut_edt_cancellation" },
+        |mut t| t.uint_span(0u64, 100u64),
+        |k| mut_check_edt_cancel(k, 1u8),
+        |k| mut_check_edt_cancel(k, 0u8),
+    )
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("edt_parabola_cancellation", m, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+    ]
+    assert verify.all_break(checks) is Result.Ok(_)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn zero_alloc_edt_1d(f: [f64], mut out: [f64], mut v: [i32], mut z: [f64]) {
+    distance_transform_1d_with_scratch(f, mut out, f.len, mut v, mut z)
+}
+
+test "compiler-enforced @budget(max_heap_allocs: 0, max_buffer_copies: 0) on distance_transform_1d_with_scratch" {
+    let f: Vec<f64> = [std.f64.INFINITY, 0.0, std.f64.INFINITY, std.f64.INFINITY, 0.0, std.f64.INFINITY]
+    let out: Vec<f64> = Vec.filled<f64>(6u64, 0.0)
+    let v: Vec<i32> = Vec.filled<i32>(6u64, 0i32)
+    let z: Vec<f64> = Vec.filled<f64>(7u64, 0.0)
+    zero_alloc_edt_1d(f.view_of(), mut out.view_of_mut(), mut v.view_of_mut(), mut z.view_of_mut())
+    assert out[0u64] == 1.0 && out[1u64] == 0.0 && out[3u64] == 1.0 && out[4u64] == 0.0
+}

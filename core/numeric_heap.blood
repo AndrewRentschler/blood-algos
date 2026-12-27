@@ -1,0 +1,157 @@
+// Kernel: NumericMinHeap uses a 4-ary branchless SoA layout with push_finite and single-pass replace_top.
+// Reference: spatial/oracle.blood#brute_knn_f64
+// Test: search/search_tests.blood#GridAStar RadixHeap and 4-ary NumericMinHeap agree on mazes and stay zero-alloc
+namespace core
+
+/// Zero-allocation reusable 4-ary min-heap backed by flat `Vec<f64>` priorities and `Vec<i32>` keys.
+/// Branchless 4-way child selection with `push_finite` and single-pass `replace_top`.
+pub struct NumericMinHeap {
+    priv prios: Vec<f64>
+    priv keys: Vec<i32>
+    priv len: u64
+}
+
+pub fn NumericMinHeap.new(initial_cap: u64) -> NumericMinHeap {
+    let cap: u64 = if initial_cap < 16u64 { 16u64 } else { initial_cap }
+    NumericMinHeap {
+        prios: Vec.filled<f64>(cap, 0.0),
+        keys: Vec.filled<i32>(cap, 0i32),
+        len: 0u64,
+    }
+}
+
+pub fn NumericMinHeap.size(h: NumericMinHeap) -> u64 { h.len }
+
+pub fn NumericMinHeap.clear(mut h: NumericMinHeap) { h.len = 0u64 }
+
+pub fn NumericMinHeap.peek_key(h: NumericMinHeap) -> i32 {
+    if h.len > 0u64 { h.keys[0u64] } else { -1i32 }
+}
+
+pub fn NumericMinHeap.peek_priority(h: NumericMinHeap) -> f64 {
+    if h.len > 0u64 { h.prios[0u64] } else { std.f64.INFINITY }
+}
+
+@cold
+priv fn NumericMinHeap.grow(mut h: NumericMinHeap) {
+    let old_cap: u64 = h.keys.len()
+    let add: u64 = if old_cap < 16u64 { 16u64 } else { old_cap }
+    h.prios.reserve(add)
+    h.keys.reserve(add)
+    for _ in 0u64..add {
+        h.prios.push(0.0)
+        h.keys.push(0i32)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn min4_idx(prios: [f64], c0: u64) -> u64
+    requires c0 + 3u64 < prios.len
+{
+    let a: u64 = c0 + if prios[c0 + 1u64] < prios[c0] { 1u64 } else { 0u64 }
+    let b: u64 = (c0 + 2u64) + if prios[c0 + 3u64] < prios[c0 + 2u64] { 1u64 } else { 0u64 }
+    if prios[b] < prios[a] { b } else { a }
+}
+
+@inline(always) @overflow(wrap)
+priv fn sift_down4(mut prios: [f64], mut keys: [i32], n: u64, key: i32, prio: f64)
+    requires n > 0u64 && n <= prios.len && n <= keys.len
+{
+    let pos: u64 = 0u64
+    let full: u64 = if n >= 5u64 { (n - 1u64) >> 2u64 } else { 0u64 }
+    while pos < full {
+        let c0: u64 = (pos << 2u64) + 1u64
+        if c0 + 3u64 >= n { break }
+        let child: u64 = min4_idx(prios, c0)
+        let child_prio: f64 = prios[child]
+        if prio <= child_prio {
+            keys[pos] = key
+            prios[pos] = prio
+            return
+        }
+        keys[pos] = keys[child]
+        prios[pos] = child_prio
+        pos = child
+    }
+    let c0: u64 = (pos << 2u64) + 1u64
+    if c0 < n {
+        let best: u64 = c0
+        let best_p: f64 = prios[c0]
+        if c0 + 1u64 < n && prios[c0 + 1u64] < best_p { best = c0 + 1u64; best_p = prios[best] }
+        if c0 + 2u64 < n && prios[c0 + 2u64] < best_p { best = c0 + 2u64; best_p = prios[best] }
+        if c0 + 3u64 < n && prios[c0 + 3u64] < best_p { best = c0 + 3u64; best_p = prios[best] }
+        if best_p < prio {
+            keys[pos] = keys[best]
+            prios[pos] = best_p
+            pos = best
+        }
+    }
+    keys[pos] = key
+    prios[pos] = prio
+}
+
+/// Fast 4-ary sift-up for callers that already rejected NaN (e.g. `d2 <= max_d2`).
+@inline @overflow(wrap)
+pub fn NumericMinHeap.push_finite(mut h: NumericMinHeap, key: i32, prio: f64) {
+    let slot: u64 = h.len
+    if slot >= h.keys.len() { h.grow() }
+    let cap: u64 = h.keys.len()
+    let prios: [f64] = h.prios.slice_mut(0u64, cap)
+    let keys: [i32] = h.keys.slice_mut(0u64, cap)
+    assert slot < cap
+    h.len = slot + 1u64
+    while slot > 0u64 {
+        let parent: u64 = (slot - 1u64) >> 2u64
+        let parent_prio: f64 = prios[parent]
+        if prio >= parent_prio { break }
+        keys[slot] = keys[parent]
+        prios[slot] = parent_prio
+        slot = parent
+    }
+    keys[slot] = key
+    prios[slot] = prio
+}
+
+/// Replace the root element and sift down once (4-ary; avoids `pop_key` + `push` on bounded top-k heaps).
+@inline @overflow(wrap)
+pub fn NumericMinHeap.replace_top(mut h: NumericMinHeap, key: i32, prio: f64) {
+    let n: u64 = h.len
+    if n == 0u64 {
+        h.push_finite(key, prio)
+        return
+    }
+    let prios: [f64] = h.prios.slice_mut(0u64, n)
+    let keys: [i32] = h.keys.slice_mut(0u64, n)
+    sift_down4(mut prios, mut keys, n, key, prio)
+}
+
+@overflow(wrap)
+pub fn NumericMinHeap.push(mut h: NumericMinHeap, key: i32, prio: f64) {
+    let safe_prio: f64 = if std.f64.is_nan(prio) { std.f64.INFINITY } else { prio }
+    h.push_finite(key, safe_prio)
+}
+
+@inline @overflow(wrap)
+pub fn NumericMinHeap.pop_key(mut h: NumericMinHeap) -> i32 {
+    let n: u64 = h.len
+    if n == 0u64 { return -1i32 }
+    let prios: [f64] = h.prios.slice_mut(0u64, n)
+    let keys: [i32] = h.keys.slice_mut(0u64, n)
+    let top: i32 = keys[0u64]
+    let last: u64 = n - 1u64
+    h.len = last
+    if last > 0u64 {
+        let key: i32 = keys[last]
+        let prio: f64 = prios[last]
+        sift_down4(mut prios, mut keys, last, key, prio)
+    }
+    top
+}
+
+/// Package-private read-only snapshot of sorted active integer priorities for exhaustive `verify.Spec.conform`.
+priv fn heap_sorted_prios_u8(h: NumericMinHeap) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(h.len)
+    for i in 0u64..h.len { out.push(h.prios[i].to_u8()) }
+    out.sort()
+    out
+}

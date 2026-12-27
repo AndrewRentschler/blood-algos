@@ -1,0 +1,91 @@
+namespace graph
+
+/// Flat disjoint-set (Union-Find) with path halving and union by rank.
+/// Safe zero-`unsafe` (`caps: []`) implementation. Zero per-op allocations.
+pub struct UnionFind {
+    priv parent: Vec<i32>
+    priv rank: Vec<u8>
+    priv groups: u64
+}
+
+pub fn UnionFind.new(size: u64) -> UnionFind {
+    assert size <= 0x7fff_ffffu64
+    let parent: Vec<i32> = Vec.filled<i32>(size, 0i32)
+    let pv: [i32] = parent.view_of_mut()
+    for i in 0u64..size { pv[i] = i.to_i32() }
+    UnionFind {
+        parent,
+        rank: Vec.filled<u8>(size, 0u8),
+        groups: size,
+    }
+}
+
+pub fn UnionFind.count(u: UnionFind) -> u64 { u.groups }
+
+@overflow(wrap)
+pub fn UnionFind.reset(mut u: UnionFind) {
+    let pv: [i32] = u.parent.view_of_mut()
+    let rv: [u8] = u.rank.view_of_mut()
+    let n: u64 = if pv.len < rv.len { pv.len } else { rv.len }
+    for i in 0u64..n {
+        pv[i] = i.to_i32()
+        rv[i] = 0u8
+    }
+    u.groups = n
+}
+
+@inline(always)
+priv fn find_in_slice(mut pv: [i32], index: u64) -> u64 {
+    let cur: u64 = index
+    loop () {
+        let p: u64 = pv[cur].to_u64()
+        if p == cur { break cur }
+        let gp: u64 = pv[p].to_u64()
+        pv[cur] = gp.to_i32()
+        cur = gp
+        continue()
+    }
+}
+
+@inline(always)
+pub fn UnionFind.find(mut u: UnionFind, index: u64) -> u64 {
+    let pv: [i32] = u.parent.view_of_mut()
+    find_in_slice(mut pv, index)
+}
+
+@inline(always) @overflow(wrap)
+pub fn UnionFind.union(mut u: UnionFind, a: u64, b: u64) -> bool {
+    let n: u64 = if u.parent.len() < u.rank.len() { u.parent.len() } else { u.rank.len() }
+    if a >= n || b >= n { return false }
+    let pv: [i32] = u.parent.view_of_mut()
+    let ra: u64 = find_in_slice(mut pv, a)
+    let rb: u64 = find_in_slice(mut pv, b)
+    if ra == rb { return false }
+    let rv: [u8] = u.rank.view_of_mut()
+    let rank_a: u8 = rv[ra]
+    let rank_b: u8 = rv[rb]
+    if rank_a < rank_b {
+        pv[ra] = rb.to_i32()
+    } else {
+        pv[rb] = ra.to_i32()
+        if rank_a == rank_b { rv[ra] = rank_a + 1u8 }
+    }
+    u.groups -= 1u64
+    true
+}
+
+/// Non-mutating root lookup (no path compression) for read-only observers.
+pub fn UnionFind.find_ro(u: UnionFind, index: u64) -> u64 {
+    let pv: [i32] = u.parent.view_of()
+    let cur: u64 = index
+    loop () {
+        let p: u64 = pv[cur].to_u64()
+        if p == cur { break cur }
+        cur = p
+        continue()
+    }
+}
+
+pub fn UnionFind.connected(mut u: UnionFind, a: u64, b: u64) -> bool {
+    u.find(a) == u.find(b)
+}

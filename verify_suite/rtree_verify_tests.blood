@@ -1,0 +1,84 @@
+namespace verify_suite
+
+@derive(Show)
+priv struct KnnCase {
+    boxes: Vec<f64>
+    qx: f64
+    qy: f64
+    k: u64
+    max_dist: f64
+    node_size: u64
+}
+
+priv fn gen_knn_case(mut t: std.Tape) -> KnnCase {
+    let n: u64 = t.uint_span(1u64, 48u64)
+    let boxes: Vec<f64> = Vec.with_capacity<f64>(n * 4u64)
+    let mode: u64 = t.pick(5u64)
+    let scale: f64 = if mode == 0u64 { 1.0 } else if mode == 1u64 { 0.01 } else if mode == 2u64 { 100.0 } else if mode == 4u64 { 1e-310 } else { 1.0 }
+    for _ in 0u64..n {
+        let x0: f64 = t.int_span(-100i64, 100i64).to_f64() * scale
+        let y0: f64 = t.int_span(-100i64, 100i64).to_f64() * scale
+        let w: f64 = t.uint_span(0u64, 20u64).to_f64() * scale
+        let h: f64 = t.uint_span(0u64, 20u64).to_f64() * scale
+        let sx0: f64 = if mode == 3u64 && x0 == 0.0 { -0.0 } else { x0 }
+        boxes.push(sx0)
+        boxes.push(y0)
+        boxes.push(x0 + w)
+        boxes.push(y0 + h)
+    }
+    let qx: f64 = t.int_span(-120i64, 120i64).to_f64() * (if mode == 4u64 { 1e-310 } else { 1.0 })
+    let qy: f64 = t.int_span(-120i64, 120i64).to_f64() * (if mode == 4u64 { 1e-310 } else { 1.0 })
+    let k: u64 = t.uint_span(1u64, 40u64)
+    let r_pick: u64 = t.pick(3u64)
+    let max_dist: f64 = if mode == 4u64 { 0.0 } else if r_pick == 0u64 { std.f64.INFINITY } else if r_pick == 1u64 { 0.0 } else { t.uint_span(1u64, 150u64).to_f64() }
+    let node_size: u64 = if t.pick(2u64) == 0u64 { 4u64 } else { 16u64 }
+    KnnCase { boxes, qx, qy, k, max_dist, node_size }
+}
+
+priv fn rtree_knn_and_into_ok(c: KnnCase) -> bool {
+    let bv: [f64] = c.boxes.view_of()
+    let n: u64 = bv.len / 4u64
+    let tree = spatial.FlatRTree.build_from_flat(bv, n, c.node_size) catch { spatial.InvalidBox { .. } => return false }
+    let exp: Vec<i32> = spatial.brute_knn_f64(bv, c.qx, c.qy, c.k, c.max_dist)
+    let got: Vec<i32> = tree.neighbors(c.qx, c.qy, c.k, c.max_dist)
+    if !spatial.verify_knn_result(bv, c.qx, c.qy, c.max_dist, c.k, got.view_of(), exp.view_of()) { return false }
+    let out_buf: Vec<i32> = Vec.filled<i32>(c.k, -1i32)
+    let written: u64 = tree.neighbors_into(c.qx, c.qy, c.max_dist, mut out_buf.view_of_mut())
+    out_buf.truncate(written)
+    spatial.verify_knn_result(bv, c.qx, c.qy, c.max_dist, c.k, out_buf.view_of(), exp.view_of())
+}
+
+priv fn rtree_search_collides_ok(c: KnnCase) -> bool {
+    let bv: [f64] = c.boxes.view_of()
+    let n: u64 = bv.len / 4u64
+    let tree = spatial.FlatRTree.build_from_flat(bv, n, c.node_size) catch { spatial.InvalidBox { .. } => return false }
+    let qx0: f64 = c.qx - 25.0
+    let qy0: f64 = c.qy - 25.0
+    let qx1: f64 = c.qx + 25.0
+    let qy1: f64 = c.qy + 25.0
+    let exp: Vec<i32> = spatial.brute_search_f64(bv, qx0, qy0, qx1, qy1)
+    let got: Vec<i32> = tree.search(qx0, qy0, qx1, qy1)
+    let out_buf: Vec<i32> = Vec.filled<i32>(n, -1i32)
+    let cnt: u64 = tree.search_into(qx0, qy0, qx1, qy1, mut out_buf.view_of_mut())
+    out_buf.truncate(cnt)
+    exp.sort()
+    got.sort()
+    out_buf.sort()
+    let col: bool = tree.collides(qx0, qy0, qx1, qy1)
+    got == exp && out_buf == exp && col == !exp.is_empty()
+}
+
+test "verify.compare differential fuzzing on FlatRTree (node_size=4 & 16, -0.0, search_into, neighbors_into, collides)" {
+    verify.compare<KnnCase, bool>(
+        verify.TrialOptions { seed: 0x51a7_2026u64, trials: 250u64, name: "rtree_knn_diff" },
+        gen_knn_case,
+        rtree_knn_and_into_ok,
+        |_| true,
+    )
+    verify.compare<KnnCase, bool>(
+        verify.TrialOptions { seed: 0x51a7_2027u64, trials: 250u64, name: "rtree_search_collides_diff" },
+        gen_knn_case,
+        rtree_search_collides_ok,
+        |_| true,
+    )
+}

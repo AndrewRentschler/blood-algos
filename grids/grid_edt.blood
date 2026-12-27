@@ -1,0 +1,344 @@
+// Kernel: Felzenszwalb-Huttenlocher 2D squared EDT separates row-major column scans and cancellation-safe 1D parabolic envelopes.
+// Reference: grids/grid_edt_tests.blood#brute_edt_sq
+// Test: verify_suite/wave4_verify_tests.blood#verify.compare: grid_edt & parabolic_envelope_2d vs brute force (200 trials)
+namespace grids
+
+pub struct GridRegionsResult {
+    pub labels: Vec<i32>
+    pub region_count: u64
+    pub sizes: Vec<i32>
+}
+
+/// Exact O(n) Felzenszwalb & Huttenlocher (2012) 1D squared parabolic lower envelope:
+/// `out[q] = min_{0 <= p < n} ((q - p)^2 + f[p])`.
+/// Requires `f.len >= n`, `out.len >= n`, `scratch_v.len >= n`, `scratch_z.len >= n + 1`.
+pub fn distance_transform_1d_with_scratch(
+    f: [f64],
+    mut out: [f64],
+    n: u64,
+    mut v: [i32],
+    mut z: [f64],
+) {
+    distance_transform_1d_m(f, mut out, n, mut v, mut z, 0u8)
+}
+
+/// Package-private 1D envelope entry for real mutation testing (`0u8` = production, `1u8` = naive `(fq + qf2) - (f[vk] + vkf^2)` cancellation).
+@overflow(wrap)
+priv fn distance_transform_1d_m(
+    f: [f64],
+    mut out: [f64],
+    n: u64,
+    mut v: [i32],
+    mut z: [f64],
+    mut_mode: u8,
+) {
+    if n == 0u64 || n > 0x7fff_ffffu64 || f.len < n || out.len < n || v.len < n || z.len < n + 1u64 { return }
+    let k: i64 = -1i64
+    for q in 0u64..n {
+        let fq: f64 = f[q]
+        if !std.f64.is_finite(fq) {
+            if fq < 0.0 {
+                for i in 0u64..n { out[i] = std.f64.NEG_INFINITY }
+                return
+            }
+            continue
+        }
+        if k < 0i64 {
+            k = 0i64
+            v[0u64] = q.to_i32()
+            z[0u64] = std.f64.NEG_INFINITY
+            z[1u64] = std.f64.INFINITY
+            continue
+        }
+        let qf: f64 = q.to_f64()
+        let qf2: f64 = qf * qf
+        let k0: u64 = k.to_u64()
+        if k0 >= n { return }
+        let vk: u64 = v[k0].to_u64()
+        if vk >= n { return }
+        let vkf: f64 = vk.to_f64()
+        let s: f64 = if mut_mode == 1u8 {
+            ((fq + qf2) - (f[vk] + vkf * vkf)) / (2.0 * (qf - vkf))
+        } else {
+            ((fq - f[vk]) + (qf2 - vkf * vkf)) / (2.0 * (qf - vkf))
+        }
+        while k >= 0i64 {
+            let ku_chk: u64 = k.to_u64()
+            if ku_chk >= n || s > z[ku_chk] { break }
+            k -= 1i64
+            if k >= 0i64 {
+                let kp: u64 = k.to_u64()
+                if kp >= n { break }
+                vk = v[kp].to_u64()
+                if vk >= n { break }
+                vkf = vk.to_f64()
+                s = if mut_mode == 1u8 {
+                    ((fq + qf2) - (f[vk] + vkf * vkf)) / (2.0 * (qf - vkf))
+                } else {
+                    ((fq - f[vk]) + (qf2 - vkf * vkf)) / (2.0 * (qf - vkf))
+                }
+            } else {
+                s = std.f64.NEG_INFINITY
+            }
+        }
+        k += 1i64
+        let ku: u64 = k.to_u64()
+        if ku < n {
+            v[ku] = q.to_i32()
+            z[ku] = s
+            z[ku + 1u64] = std.f64.INFINITY
+        }
+    }
+    if k < 0i64 {
+        for q in 0u64..n { out[q] = std.f64.INFINITY }
+        return
+    }
+    let j: u64 = 0u64
+    for q in 0u64..n {
+        let qf: f64 = q.to_f64()
+        while j < n && z[j + 1u64] < qf { j += 1u64 }
+        if j >= n { break }
+        let vk: u64 = v[j].to_u64()
+        if vk >= n { break }
+        let diff: f64 = qf - vk.to_f64()
+        out[q] = diff * diff + f[vk]
+    }
+}
+
+/// Exact O(n) 1D squared parabolic lower envelope (allocates scratch internally).
+pub fn distance_transform_1d(f: [f64], mut out: [f64], n: u64) {
+    if n == 0u64 { return }
+    let v: Vec<i32> = Vec.filled<i32>(n, 0i32)
+    let z: Vec<f64> = Vec.filled<f64>(n + 1u64, 0.0)
+    distance_transform_1d_with_scratch(f, mut out, n, mut v.view_of_mut(), mut z.view_of_mut())
+}
+
+/// Felzenszwalb & Huttenlocher (2012) exact O(W*H) linear-time 2D Squared Euclidean Distance Transform.
+/// Returns `Vec<f64>` of length `width * height` where each entry is exact squared Euclidean distance
+/// to nearest blocked (`!= 0`) cell (`0.0` on blocked cells, `INFINITY` if no cell is blocked).
+@overflow(wrap)
+pub fn euclidean_distance_transform_sq(blocked: [u8], width: u64, height: u64) -> Vec<f64> {
+    if width == 0u64 || height == 0u64 || width > 0x7fff_ffffu64 || height > 0x7fff_ffffu64 || width > (0x7fff_ffffu64 / height) {
+        return Vec.new<f64>()
+    }
+    let count: u64 = width * height
+    if blocked.len < count { return Vec.new<f64>() }
+    let dist_sq: Vec<f64> = Vec.filled<f64>(count, 0.0)
+    let wf: f64 = width.to_f64()
+    let hf: f64 = height.to_f64()
+    let inf: f64 = (wf * wf + hf * hf) * 4.0
+    let d: Vec<f64> = Vec.filled<f64>(width, inf)
+    let v: Vec<i32> = Vec.filled<i32>(width, 0i32)
+    let z: Vec<f64> = Vec.filled<f64>(width + 1u64, 0.0)
+    let f: Vec<f64> = Vec.filled<f64>(width, 0.0)
+    let ds: [f64] = dist_sq.view_of_mut()
+    let dv: [f64] = d.view_of_mut()
+    let vv: [i32] = v.view_of_mut()
+    let zv: [f64] = z.view_of_mut()
+    let fv: [f64] = f.view_of_mut()
+    if ds.len < count || dv.len < width || vv.len < width || zv.len <= width || fv.len < width {
+        return dist_sq
+    }
+
+    // Pass 1a: top -> bottom column scan (row-major sequential writes)
+    for y in 0u64..height {
+        let row_off: u64 = y * width
+        for x in 0u64..width {
+            let idx: u64 = row_off + x
+            if idx >= count { break }
+            if blocked[idx] != 0u8 {
+                dv[x] = 0.0
+                ds[idx] = 0.0
+            } else {
+                let nxt: f64 = dv[x] + 1.0
+                dv[x] = nxt
+                ds[idx] = nxt
+            }
+        }
+    }
+
+    // Pass 1b: bottom -> top column scan + square
+    for x in 0u64..width { dv[x] = inf }
+    let ry: u64 = height
+    while ry > 0u64 {
+        ry -= 1u64
+        let row_off: u64 = ry * width
+        for x in 0u64..width {
+            let idx: u64 = row_off + x
+            if idx >= count { break }
+            if blocked[idx] != 0u8 {
+                dv[x] = 0.0
+            } else {
+                let nxt: f64 = dv[x] + 1.0
+                dv[x] = nxt
+                let cur: f64 = ds[idx]
+                let best: f64 = if cur < nxt { cur } else { nxt }
+                ds[idx] = if best >= inf { inf } else { best * best }
+            }
+        }
+    }
+
+    // Pass 2: exact 1D Felzenszwalb lower envelope per row
+    for y in 0u64..height {
+        let row_off: u64 = y * width
+        if row_off + width > count { break }
+        for x in 0u64..width { fv[x] = ds[row_off + x] }
+        let k: i64 = -1i64
+        for q in 0u64..width {
+            let fq: f64 = fv[q]
+            if fq >= inf { continue }
+            if k < 0i64 {
+                k = 0i64
+                vv[0u64] = q.to_i32()
+                zv[0u64] = std.f64.NEG_INFINITY
+                zv[1u64] = std.f64.INFINITY
+                continue
+            }
+            let qf: f64 = q.to_f64()
+            let qf2: f64 = qf * qf
+            let k0: u64 = k.to_u64()
+            if k0 >= width { break }
+            let vk: u64 = vv[k0].to_u64()
+            if vk >= width { break }
+            let vkf: f64 = vk.to_f64()
+            let s: f64 = ((fq - fv[vk]) + (qf2 - vkf * vkf)) / (2.0 * (qf - vkf))
+            while k >= 0i64 {
+                let kc: u64 = k.to_u64()
+                if kc >= width || s > zv[kc] { break }
+                k -= 1i64
+                if k >= 0i64 {
+                    let kp: u64 = k.to_u64()
+                    if kp >= width { break }
+                    vk = vv[kp].to_u64()
+                    if vk >= width { break }
+                    vkf = vk.to_f64()
+                    s = ((fq - fv[vk]) + (qf2 - vkf * vkf)) / (2.0 * (qf - vkf))
+                } else {
+                    s = std.f64.NEG_INFINITY
+                }
+            }
+            k += 1i64
+            let ku: u64 = k.to_u64()
+            if ku < width {
+                vv[ku] = q.to_i32()
+                zv[ku] = s
+                zv[ku + 1u64] = std.f64.INFINITY
+            }
+        }
+        if k < 0i64 {
+            for x in 0u64..width { ds[row_off + x] = std.f64.INFINITY }
+            continue
+        }
+        let j: u64 = 0u64
+        for q in 0u64..width {
+            let qf: f64 = q.to_f64()
+            while j < width && zv[j + 1u64] < qf { j += 1u64 }
+            if j >= width { break }
+            let vk: u64 = vv[j].to_u64()
+            if vk >= width { break }
+            let diff: f64 = qf - vk.to_f64()
+            let val: f64 = diff * diff + fv[vk]
+            ds[row_off + q] = if val >= inf { std.f64.INFINITY } else { val }
+        }
+    }
+    dist_sq
+}
+
+/// Generalized exact O(W*H) 2D Squared Parabolic Envelope Transform over arbitrary `cost` surfaces.
+pub fn parabolic_envelope_2d(cost: [f64], width: u64, height: u64) -> Vec<f64> {
+    if width == 0u64 || height == 0u64 || width > 0x7fff_ffffu64 || height > 0x7fff_ffffu64 || width > (0x7fff_ffffu64 / height) {
+        return Vec.new<f64>()
+    }
+    let count: u64 = width * height
+    if cost.len < count { return Vec.new<f64>() }
+    let out: Vec<f64> = Vec.filled<f64>(count, 0.0)
+    let ov: [f64] = out.view_of_mut()
+    let col_in: Vec<f64> = Vec.filled<f64>(height, 0.0)
+    let col_out: Vec<f64> = Vec.filled<f64>(height, 0.0)
+    let v_col: Vec<i32> = Vec.filled<i32>(height, 0i32)
+    let z_col: Vec<f64> = Vec.filled<f64>(height + 1u64, 0.0)
+    let civ: [f64] = col_in.view_of_mut()
+    let cov: [f64] = col_out.view_of_mut()
+    let vcv: [i32] = v_col.view_of_mut()
+    let zcv: [f64] = z_col.view_of_mut()
+    for x in 0u64..width {
+        for y in 0u64..height { civ[y] = cost[y * width + x] }
+        distance_transform_1d_with_scratch(civ, mut cov, height, mut vcv, mut zcv)
+        for y in 0u64..height { ov[y * width + x] = cov[y] }
+    }
+    let row_in: Vec<f64> = Vec.filled<f64>(width, 0.0)
+    let row_out: Vec<f64> = Vec.filled<f64>(width, 0.0)
+    let v_row: Vec<i32> = Vec.filled<i32>(width, 0i32)
+    let z_row: Vec<f64> = Vec.filled<f64>(width + 1u64, 0.0)
+    let riv: [f64] = row_in.view_of_mut()
+    let rov: [f64] = row_out.view_of_mut()
+    let vrv: [i32] = v_row.view_of_mut()
+    let zrv: [f64] = z_row.view_of_mut()
+    for y in 0u64..height {
+        let row_off: u64 = y * width
+        for x in 0u64..width { riv[x] = ov[row_off + x] }
+        distance_transform_1d_with_scratch(riv, mut rov, width, mut vrv, mut zrv)
+        for x in 0u64..width { ov[row_off + x] = rov[x] }
+    }
+    out
+}
+
+/// Build binary passability mask inflated by `clearance_radius` from exact squared EDT (`1` = blocked).
+pub fn inflate_obstacles_by_radius(dist_sq: [f64], clearance_radius: f64) -> Vec<u8> {
+    let n: u64 = dist_sq.len
+    let out: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let ov: [u8] = out.view_of_mut()
+    let r: f64 = if clearance_radius >= 0.0 { clearance_radius } else { 0.0 }
+    let min_sq: f64 = r * r
+    for i in 0u64..n {
+        let d: f64 = dist_sq[i]
+        ov[i] = if d == 0.0 || d < min_sq { 1u8 } else { 0u8 }
+    }
+    out
+}
+
+/// Exact O(W*H) connected-component labeling of passable (`blocked[i] == 0`) cells on a 2D grid.
+/// Blocked cells receive `-1`; passable regions receive `0 .. region_count - 1`.
+pub fn label_grid_regions(blocked: [u8], width: u64, height: u64, diagonal: bool) -> GridRegionsResult {
+    if width == 0u64 || height == 0u64 || width > 0x7fff_ffffu64 || height > 0x7fff_ffffu64 || width > (0x7fff_ffffu64 / height) || blocked.len < width * height {
+        return GridRegionsResult { labels: Vec.new<i32>(), region_count: 0u64, sizes: Vec.new<i32>() }
+    }
+    let n: u64 = width * height
+    let labels: Vec<i32> = Vec.filled<i32>(n, -1i32)
+    let queue: Vec<i32> = Vec.filled<i32>(n, 0i32)
+    let sizes: Vec<i32> = Vec.new<i32>()
+    let lv: [i32] = labels.view_of_mut()
+    let qv: [i32] = queue.view_of_mut()
+    let dxs: [i64; 8] = [1i64, -1i64, 0i64, 0i64, 1i64, -1i64, -1i64, 1i64]
+    let dys: [i64; 8] = [0i64, 0i64, 1i64, -1i64, 1i64, 1i64, -1i64, -1i64]
+    let dir_cnt: u64 = if diagonal { 8u64 } else { 4u64 }
+    let wi: i64 = width.to_i64()
+    let hi: i64 = height.to_i64()
+    for start in 0u64..n {
+        if blocked[start] != 0u8 || lv[start] >= 0i32 { continue }
+        let label: i32 = sizes.len().to_i32()
+        lv[start] = label
+        qv[0u64] = start.to_i32()
+        let qh: u64 = 0u64
+        let qt: u64 = 1u64
+        while qh < qt {
+            let idx: u64 = qv[qh].to_u64()
+            qh += 1u64
+            let cy: i64 = (idx / width).to_i64()
+            let cx: i64 = (idx - cy.to_u64() * width).to_i64()
+            for di in 0u64..dir_cnt {
+                let nx: i64 = cx + dxs[di]
+                let ny: i64 = cy + dys[di]
+                if nx < 0i64 || ny < 0i64 || nx >= wi || ny >= hi { continue }
+                let ni: u64 = ny.to_u64() * width + nx.to_u64()
+                if blocked[ni] == 0u8 && lv[ni] < 0i32 {
+                    lv[ni] = label
+                    qv[qt] = ni.to_i32()
+                    qt += 1u64
+                }
+            }
+        }
+        sizes.push(qt.to_i32())
+    }
+    GridRegionsResult { labels, region_count: sizes.len(), sizes }
+}

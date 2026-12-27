@@ -1,0 +1,23 @@
+Package {
+    name: "ffi_spike"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "ba_noop_len",
+            "ba_rtree_build_indices",
+            "ba_rtree_soa_layout",
+            "ba_rtree_build_soa",
+            "ba_rtree_knn_soa",
+            "ba_rtree_search_counts",
+            "ba_rtree_knn_batch",
+            "ba_hex_bfs_dists",
+            "ba_hex_weighted_dists",
+            "ba_trap_on_zero",
+        ]
+    }
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "spatial" }
+        Dep { name: "search" }
+    ]
+}

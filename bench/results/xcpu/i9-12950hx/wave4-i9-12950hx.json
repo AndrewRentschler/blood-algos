@@ -1,0 +1,364 @@
+{
+  "tag": "wave4-i9-12950hx",
+  "captured_at": "2026-12-27T14:25:47.258Z",
+  "host": "linux-x64",
+  "rounds": 51,
+  "load_before": [
+    1.2,
+    1.49,
+    1.48
+  ],
+  "load_after": [
+    1.61,
+    1.55,
+    1.5
+  ],
+  "canary_before_ns": 13350812,
+  "canary_after_ns": 13366017,
+  "canary_drift_pct": 0.11,
+  "canary_ok": true,
+  "results": [
+    {
+      "mode": "grid-edt",
+      "batch": 1,
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood",
+          "flags": "blood --release --lto thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 2400562,
+          "ci95_lo_ns": 2019989,
+          "ci95_hi_ns": 2557776,
+          "p95_ns": 2698645,
+          "p99_ns": 2712962,
+          "checksum": "9165877541271025631",
+          "allocs": 5,
+          "copies": 0
+        },
+        {
+          "lang": "c",
+          "flags": "clang -O3 -march=native -flto=thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 2575260,
+          "ci95_lo_ns": 2089797,
+          "ci95_hi_ns": 2616276,
+          "p95_ns": 2763031,
+          "p99_ns": 2822533,
+          "checksum": "9165877541271025631"
+        },
+        {
+          "lang": "rust",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 2053332,
+          "ci95_lo_ns": 1771880,
+          "ci95_hi_ns": 2248949,
+          "p95_ns": 2376107,
+          "p99_ns": 2446534,
+          "checksum": "9165877541271025631"
+        },
+        {
+          "lang": "rust-chk",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort -C overflow-checks=yes",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 2232297,
+          "ci95_lo_ns": 1968425,
+          "ci95_hi_ns": 2295005,
+          "p95_ns": 2408994,
+          "p99_ns": 2427069,
+          "checksum": "9165877541271025631"
+        }
+      ]
+    },
+    {
+      "mode": "jps-plus-open",
+      "batch": 1000,
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood",
+          "flags": "blood --release --lto thin",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 99.566,
+          "ci95_lo_ns": 94.715,
+          "ci95_hi_ns": 105.321,
+          "p95_ns": 114.25,
+          "p99_ns": 119.096,
+          "checksum": "10292542861109517374",
+          "allocs": 0,
+          "copies": 0
+        },
+        {
+          "lang": "c",
+          "flags": "clang -O3 -march=native -flto=thin",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 73.602,
+          "ci95_lo_ns": 71.033,
+          "ci95_hi_ns": 74.804,
+          "p95_ns": 80.672,
+          "p99_ns": 82.977,
+          "checksum": "10292542861109517374"
+        },
+        {
+          "lang": "rust",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 58.907,
+          "ci95_lo_ns": 56.632,
+          "ci95_hi_ns": 60.636,
+          "p95_ns": 65.032,
+          "p99_ns": 70.786,
+          "checksum": "10292542861109517374"
+        },
+        {
+          "lang": "rust-chk",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort -C overflow-checks=yes",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 64.306,
+          "ci95_lo_ns": 61.16,
+          "ci95_hi_ns": 65.044,
+          "p95_ns": 69.705,
+          "p99_ns": 70.883,
+          "checksum": "10292542861109517374"
+        }
+      ]
+    },
+    {
+      "mode": "jps-plus-maze",
+      "batch": 1000,
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood",
+          "flags": "blood --release --lto thin",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 485.979,
+          "ci95_lo_ns": 369.772,
+          "ci95_hi_ns": 549.982,
+          "p95_ns": 652.627,
+          "p99_ns": 667.418,
+          "checksum": "1243853226760538181",
+          "allocs": 0,
+          "copies": 0
+        },
+        {
+          "lang": "c",
+          "flags": "clang -O3 -march=native -flto=thin",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 503.498,
+          "ci95_lo_ns": 388.247,
+          "ci95_hi_ns": 586.6,
+          "p95_ns": 645.068,
+          "p99_ns": 662.579,
+          "checksum": "1243853226760538181"
+        },
+        {
+          "lang": "rust",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 449.67,
+          "ci95_lo_ns": 338.177,
+          "ci95_hi_ns": 464.061,
+          "p95_ns": 519.047,
+          "p99_ns": 543.285,
+          "checksum": "1243853226760538181"
+        },
+        {
+          "lang": "rust-chk",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort -C overflow-checks=yes",
+          "rounds": 51,
+          "batch": 1000,
+          "median_ns": 418.608,
+          "ci95_lo_ns": 293.751,
+          "ci95_hi_ns": 478.194,
+          "p95_ns": 532.999,
+          "p99_ns": 572.178,
+          "checksum": "1243853226760538181"
+        }
+      ]
+    },
+    {
+      "mode": "goal-bounds-bake64",
+      "batch": 1,
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood",
+          "flags": "blood --release --lto thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 58299371,
+          "ci95_lo_ns": 57814969,
+          "ci95_hi_ns": 58432367,
+          "p95_ns": 59198380,
+          "p99_ns": 60721623,
+          "checksum": "7087105193660947894",
+          "allocs": 14,
+          "copies": 0
+        },
+        {
+          "lang": "c",
+          "flags": "clang -O3 -march=native -flto=thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 42943056,
+          "ci95_lo_ns": 42928665,
+          "ci95_hi_ns": 42995891,
+          "p95_ns": 43147280,
+          "p99_ns": 43238928,
+          "checksum": "7087105193660947894"
+        },
+        {
+          "lang": "rust",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 52251520,
+          "ci95_lo_ns": 52228441,
+          "ci95_hi_ns": 52298397,
+          "p95_ns": 52526559,
+          "p99_ns": 52606673,
+          "checksum": "7087105193660947894"
+        },
+        {
+          "lang": "rust-chk",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort -C overflow-checks=yes",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 49924401,
+          "ci95_lo_ns": 49896831,
+          "ci95_hi_ns": 49968822,
+          "p95_ns": 50494984,
+          "p99_ns": 51099167,
+          "checksum": "7087105193660947894"
+        }
+      ]
+    },
+    {
+      "mode": "louvain",
+      "batch": 1,
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood",
+          "flags": "blood --release --lto thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 1654322,
+          "ci95_lo_ns": 1605325,
+          "ci95_hi_ns": 2052375,
+          "p95_ns": 3452152,
+          "p99_ns": 3534382,
+          "checksum": "9666727893612733507",
+          "allocs": 28,
+          "copies": 0
+        },
+        {
+          "lang": "c",
+          "flags": "clang -O3 -march=native -flto=thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 1367647,
+          "ci95_lo_ns": 1246047,
+          "ci95_hi_ns": 1629281,
+          "p95_ns": 2779318,
+          "p99_ns": 2788559,
+          "checksum": "9666727893612733507"
+        },
+        {
+          "lang": "rust",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 1511417,
+          "ci95_lo_ns": 1398953,
+          "ci95_hi_ns": 2047396,
+          "p95_ns": 3106050,
+          "p99_ns": 3124116,
+          "checksum": "9666727893612733507"
+        },
+        {
+          "lang": "rust-chk",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort -C overflow-checks=yes",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 1468207,
+          "ci95_lo_ns": 1414184,
+          "ci95_hi_ns": 1862823,
+          "p95_ns": 3046529,
+          "p99_ns": 3162909,
+          "checksum": "9666727893612733507"
+        }
+      ]
+    },
+    {
+      "mode": "delaunay",
+      "batch": 1,
+      "parity": "EXACT",
+      "rows": [
+        {
+          "lang": "blood",
+          "flags": "blood --release --lto thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 16037992,
+          "ci95_lo_ns": 16002293,
+          "ci95_hi_ns": 16162259,
+          "p95_ns": 16895222,
+          "p99_ns": 17509149,
+          "checksum": "1671170914322037476",
+          "allocs": 13,
+          "copies": 0
+        },
+        {
+          "lang": "c",
+          "flags": "clang -O3 -march=native -flto=thin",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 13389478,
+          "ci95_lo_ns": 13372925,
+          "ci95_hi_ns": 13433744,
+          "p95_ns": 14513479,
+          "p99_ns": 15260671,
+          "checksum": "1671170914322037476"
+        },
+        {
+          "lang": "rust",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 15450799,
+          "ci95_lo_ns": 15383298,
+          "ci95_hi_ns": 15524034,
+          "p95_ns": 16243440,
+          "p99_ns": 16486715,
+          "checksum": "1671170914322037476"
+        },
+        {
+          "lang": "rust-chk",
+          "flags": "rustc -O -C opt-level=3 -C target-cpu=native -C lto=thin -C codegen-units=1 -C panic=abort -C overflow-checks=yes",
+          "rounds": 51,
+          "batch": 1,
+          "median_ns": 17587711,
+          "ci95_lo_ns": 17558113,
+          "ci95_hi_ns": 17638344,
+          "p95_ns": 18137524,
+          "p99_ns": 18289410,
+          "checksum": "1671170914322037476"
+        }
+      ]
+    }
+  ]
+}

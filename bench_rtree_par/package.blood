@@ -1,0 +1,10 @@
+Package {
+    name: "bench_rtree_par"
+    entry: "bench_rtree_par.main"
+    caps: [.Scheduler, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "spatial" }
+        Dep { name: "spatial_par", caps: [.Scheduler] }
+    ]
+}

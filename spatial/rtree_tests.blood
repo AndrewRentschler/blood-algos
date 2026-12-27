@@ -1,0 +1,515 @@
+namespace spatial
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn zero_alloc_search_check(mut tree: FlatRTree, q: [f64], mut out: [i32]) -> u64 {
+    tree.search_into(q[0u64], q[1u64], q[2u64], q[3u64], mut out)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn zero_alloc_knn_check(mut tree: FlatRTree, qx: f64, qy: f64, mut out: [i32]) -> u64 {
+    tree.neighbors_into(qx, qy, std.f64.INFINITY, mut out)
+}
+
+test "handles extreme coordinate build and query without isFinite(x+y) overflow" {
+    let boxes: Vec<f64> = [-1e308, 0.0, 1e308, 1e308]
+    let tree = FlatRTree.build_from_flat(boxes.view_of(), 1u64, 16u64)?
+    let hits: Vec<i32> = tree.neighbors(1e308, 1e308, 1u64, std.f64.INFINITY)
+    assert hits.len() == 1u64 && hits[0u64] == 0i32
+
+    let big: Vec<f64> = Vec.filled<f64>(17u64 * 4u64, 0.0)
+    big[16u64 * 4u64] = std.f64.MAX
+    big[16u64 * 4u64 + 2u64] = std.f64.MAX
+    let tree17 = FlatRTree.build_from_flat(big.view_of(), 17u64, 16u64)?
+    let hit17: Vec<i32> = tree17.neighbors(std.f64.MAX, 0.0, 1u64, 0.0)
+    assert hit17.len() == 1u64 && hit17[0u64] == 16i32
+}
+
+test "rejects non-finite coordinates individually at build and returns empty on non-finite query" {
+    let bad: Vec<f64> = [0.0, 0.0, 0.0, 0.0, std.f64.INFINITY, 0.0, std.f64.INFINITY, 0.0]
+    let res = try FlatRTree.build_from_flat(bad.view_of(), 2u64, 16u64)
+    assert res.is_err()
+
+    let bad_nan: Vec<f64> = [std.f64.NAN, 0.0, 0.0, 0.0]
+    assert (try FlatRTree.build_from_flat(bad_nan.view_of(), 1u64, 16u64)).is_err()
+
+    let bad_rev_x: Vec<f64> = [2.0, 0.0, 1.0, 1.0]
+    assert (try FlatRTree.build_from_flat(bad_rev_x.view_of(), 1u64, 16u64)).is_err()
+    let bad_rev_y: Vec<f64> = [0.0, 5.0, 1.0, 4.0]
+    assert (try FlatRTree.build_from_flat(bad_rev_y.view_of(), 1u64, 16u64)).is_err()
+
+    // Regression: max_dist = 1e-200 must not underflow max_d2 to 0.0 and return distant boxes
+    let pair: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1e-200, 0.0, 1e-200, 0.0]
+    let pt = FlatRTree.build_from_flat(pair.view_of(), 3u64, 16u64)?
+    let tiny_hits: Vec<i32> = pt.neighbors(0.0, 0.0, 3u64, 1e-200)
+    assert tiny_hits.len() == 2u64
+    let sub_hits: Vec<i32> = pt.neighbors(0.0, 0.0, 3u64, 0.5e-200)
+    assert sub_hits.len() == 1u64 && sub_hits[0u64] == 0i32
+    let huge_boxes: Vec<f64> = [-1e308, -1e308, -1e308, -1e308, 1e308, 1e308, 1e308, 1e308, 0.0, 0.0, 0.0, 0.0]
+    let ht = FlatRTree.build_from_flat(huge_boxes.view_of(), 3u64, 2u64)?
+    let hh: Vec<i32> = ht.neighbors(1e308, 1e308, 1u64, 1e200)
+    assert hh.len() == 1u64 && hh[0u64] == 1i32
+
+    let ok_boxes: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 2.0, 1.0]
+    let tree = FlatRTree.build_from_flat(ok_boxes.view_of(), 2u64, 16u64)?
+    assert tree.neighbors(std.f64.NAN, 0.0, 2u64, std.f64.INFINITY).is_empty()
+    assert tree.neighbors(std.f64.INFINITY, 0.0, 2u64, std.f64.INFINITY).is_empty()
+    assert tree.neighbors(0.0, 0.0, 2u64, -1.0).is_empty()
+
+    // Regression: subnormal span causes inv = 65535/span -> +INFINITY; positive delta must clamp to 65535, not 0
+    assert quantize_hilbert32_axis(0.0, std.f64.INFINITY) == 0u32
+    assert quantize_hilbert32_axis(1e-310, std.f64.INFINITY) == 65535u32
+    assert quantize_hilbert32_axis(1e-310, 65535.0 / 1e-310) == 65535u32
+    let sub_boxes: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 1e-310, 0.0, 1e-310, 0.0]
+    let st = FlatRTree.build_from_flat(sub_boxes.view_of(), 2u64, 2u64)?
+    let siv: [i32] = st.indices_view()
+    assert siv[0u64] == 0i32 && siv[1u64] == 1i32
+    let sout: Vec<i32> = Vec.filled<i32>(2u64, -1i32)
+    let sov: [i32] = sout.view_of_mut()
+    assert st.search_into(1e-310, 0.0, 1e-310, 0.0, mut sov) == 1u64 && sov[0u64] == 1i32
+    // Entry 3 CLOSED: max_dist == 0.0 uses exact point containment, avoiding dx^2 underflow at 1e-310
+    let zhits: Vec<i32> = st.neighbors(1e-310, 0.0, 1u64, 0.0)
+    assert zhits.len() == 1u64 && zhits[0u64] == 1i32
+    let zhits_all: Vec<i32> = st.neighbors(1e-310, 0.0, 2u64, 0.0)
+    assert zhits_all.len() == 1u64 && zhits_all[0u64] == 1i32
+    assert st.neighbors(5e-311, 0.0, 2u64, 0.0).is_empty()
+}
+
+test "boundary overlaps, duplicates, radius=0, and collinear N=32/33 match exact oracle" {
+    let boxes: Vec<f64> = [
+        -100.0, -1.0, 1.0, 1.0,
+        -1.0, -100.0, 1.0, 1.0,
+        3.0, 4.0, 4.0, 6.0,
+        3.0, 4.0, 4.0, 6.0,
+        2.0, -1.0, 3.0, 1.0,
+    ]
+    let bv: [f64] = boxes.view_of()
+    let tree = FlatRTree.build_from_flat(bv, 5u64, 16u64)?
+    for k in [1u64, 2u64, 4u64, 5u64] {
+        let exp: Vec<i32> = brute_knn_f64(bv, 0.0, 0.0, k, std.f64.INFINITY)
+        let got: Vec<i32> = tree.neighbors(0.0, 0.0, k, std.f64.INFINITY)
+        assert verify_knn_result(bv, 0.0, 0.0, std.f64.INFINITY, k, got.view_of(), exp.view_of())
+    }
+    let exp_r5: Vec<i32> = brute_knn_f64(bv, 0.0, 0.0, 5u64, 5.0)
+    let got_r5: Vec<i32> = tree.neighbors(0.0, 0.0, 5u64, 5.0)
+    assert verify_knn_result(bv, 0.0, 0.0, 5.0, 5u64, got_r5.view_of(), exp_r5.view_of())
+
+    let col: Vec<f64> = Vec.with_capacity<f64>(33u64 * 4u64)
+    for id in 0u64..33u64 {
+        let x: f64 = ((id % 9u64).to_i64() - 4i64).to_f64()
+        col.push(x)
+        col.push(x * 2.0)
+        col.push(x)
+        col.push(x * 2.0)
+    }
+    let cv: [f64] = col.view_of()
+    let col_tree = FlatRTree.build_from_flat(cv, 33u64, 16u64)?
+    for k in [1u64, 2u64, 32u64, 33u64] {
+        let exp: Vec<i32> = brute_knn_f64(cv, 0.0, 0.0, k, std.f64.INFINITY)
+        let got: Vec<i32> = col_tree.neighbors(0.0, 0.0, k, std.f64.INFINITY)
+        assert verify_knn_result(cv, 0.0, 0.0, std.f64.INFINITY, k, got.view_of(), exp.view_of())
+    }
+}
+
+test "matches exact oracle on uniform, clustered, grid, and line (N=1000, k=1,5,20,100) + search parity" {
+    let dists: Vec<Distribution> = [.Uniform, .Clustered, .Grid, .Line]
+    for d in dists {
+        let boxes: Vec<f64> = make_boxes_f64(1_000u64, d, DATA_SEED)
+        let bv: [f64] = boxes.view_of()
+        let tree = FlatRTree.build_from_flat(bv, 1_000u64, DEFAULT_NODE_SIZE)?
+        let probes: Vec<f64> = make_queries_f64(bv, 32u64, QUERY_SEED)
+        for qi in 0u64..32u64 {
+            let qx: f64 = probes[qi * 2u64]
+            let qy: f64 = probes[qi * 2u64 + 1u64]
+            for k in [1u64, 5u64, 20u64, 100u64] {
+                let exp: Vec<i32> = brute_knn_f64(bv, qx, qy, k, std.f64.INFINITY)
+                let got: Vec<i32> = tree.neighbors(qx, qy, k, std.f64.INFINITY)
+                assert verify_knn_result(bv, qx, qy, std.f64.INFINITY, k, got.view_of(), exp.view_of())
+            }
+            let r_exp: Vec<i32> = brute_search_f64(bv, qx - 32.0, qy - 32.0, qx + 32.0, qy + 32.0)
+            let r_got: Vec<i32> = tree.search(qx - 32.0, qy - 32.0, qx + 32.0, qy + 32.0)
+            r_exp.sort()
+            r_got.sort()
+            assert r_got == r_exp
+            let want_col: bool = !r_exp.is_empty()
+            assert tree.collides(qx - 32.0, qy - 32.0, qx + 32.0, qy + 32.0) == want_col
+        }
+    }
+}
+
+test "search_into and neighbors_into do zero heap allocations in steady state" {
+    let boxes: Vec<f64> = make_boxes_f64(10_000u64, .Uniform, DATA_SEED)
+    let bv: [f64] = boxes.view_of()
+    let tree = FlatRTree.build_from_flat(bv, 10_000u64, DEFAULT_NODE_SIZE)?
+    let out: Vec<i32> = Vec.filled<i32>(10_000u64, 0i32)
+    let out_k1: Vec<i32> = Vec.filled<i32>(1u64, 0i32)
+    let out_k20: Vec<i32> = Vec.filled<i32>(20u64, 0i32)
+    let out_k100: Vec<i32> = Vec.filled<i32>(100u64, 0i32)
+    let q: Vec<f64> = [-50.0, -50.0, 50.0, 50.0]
+    let out_s: [i32] = out.view_of_mut()
+    let s1: [i32] = out_k1.view_of_mut()
+    let s20: [i32] = out_k20.view_of_mut()
+    let s100: [i32] = out_k100.view_of_mut()
+    let _warm1: u64 = zero_alloc_search_check(mut tree, q.view_of(), mut out_s)
+    let _warm2: u64 = zero_alloc_knn_check(mut tree, 0.0, 0.0, mut s100)
+    let n1: u64 = zero_alloc_search_check(mut tree, q.view_of(), mut out_s)
+    let n2: u64 = zero_alloc_knn_check(mut tree, 12.5, -34.25, mut s1)
+    let n3: u64 = zero_alloc_knn_check(mut tree, 12.5, -34.25, mut s20)
+    let n4: u64 = zero_alloc_knn_check(mut tree, 12.5, -34.25, mut s100)
+    assert n1 > 0u64 && n2 == 1u64 && n3 == 20u64 && n4 == 100u64
+}
+
+test "reports finite extreme unit-scale rounding gap honestly (f64 squared distance)" {
+    // At unit scale (1, 2^-30), (1, 0), (1, 2^-31), naive f64 d^2 rounds all three to 1.0.
+    // Exact oracle strictly identifies ID 1 (distance 1.0 exactly) as nearest.
+    let e30: f64 = std.f64.from_bits(0x3e10_0000_0000_0000u64)
+    let e31: f64 = std.f64.from_bits(0x3e00_0000_0000_0000u64)
+    let boxes: Vec<f64> = [1.0, e30, 1.0, e30, 1.0, 0.0, 1.0, 0.0, 1.0, e31, 1.0, e31]
+    let exp: Vec<i32> = brute_knn_f64(boxes.view_of(), 0.0, 0.0, 1u64, std.f64.INFINITY)
+    assert exp.len() == 1u64 && exp[0u64] == 1i32
+}
+
+@derive(Show)
+priv struct SpatialMutCase {
+    boxes: Vec<f64>
+    qx: f64
+    qy: f64
+}
+
+priv fn gen_search_mut_case(mut t: std.Tape) -> SpatialMutCase {
+    let n: u64 = t.uint_span(4u64, 32u64)
+    let boxes: Vec<f64> = Vec.with_capacity<f64>(n * 4u64)
+    for _ in 0u64..n {
+        let x0: f64 = t.int_span(-40i64, 40i64).to_f64()
+        let y0: f64 = t.int_span(-40i64, 40i64).to_f64()
+        boxes.push(x0)
+        boxes.push(y0)
+        boxes.push(x0 + t.uint_span(1u64, 15u64).to_f64())
+        boxes.push(y0 + t.uint_span(1u64, 15u64).to_f64())
+    }
+    SpatialMutCase {
+        boxes,
+        qx: t.int_span(-30i64, 30i64).to_f64(),
+        qy: t.int_span(-30i64, 30i64).to_f64(),
+    }
+}
+
+priv fn mut_check_overflow(scale_idx: u64, mut_mode: u8) -> bool {
+    let hi: f64 = (1.0 + scale_idx.to_f64() * 0.1) * 1e308
+    let boxes: Vec<f64> = [hi, 0.0, hi, hi, -hi, -hi, -hi, -hi]
+    let tree = build_from_flat_m(boxes.view_of(), 2u64, 16u64, mut_mode) catch { InvalidBox { .. } => return false }
+    tree.neighbors(hi, hi, 1u64, std.f64.INFINITY).len() == 1u64
+}
+
+priv fn mut_check_reversed(gap: u64, mut_mode: u8) -> bool {
+    let hi: f64 = (gap + 2u64).to_f64()
+    let bad: Vec<f64> = [hi, 0.0, 1.0, 2.0]
+    (try build_from_flat_m(bad.view_of(), 1u64, 16u64, mut_mode)).is_err()
+}
+
+priv fn mut_check_search_drop(c: SpatialMutCase, mut_mode: u8) -> bool {
+    let bv: [f64] = c.boxes.view_of()
+    let n: u64 = bv.len / 4u64
+    let tree = FlatRTree.build_from_flat(bv, n, 4u64) catch { InvalidBox { .. } => return false }
+    let exp: Vec<i32> = brute_search_f64(bv, c.qx - 25.0, c.qy - 25.0, c.qx + 25.0, c.qy + 25.0)
+    let got: Vec<i32> = search_m(mut tree, c.qx - 25.0, c.qy - 25.0, c.qx + 25.0, c.qy + 25.0, mut_mode)
+    exp.sort()
+    got.sort()
+    got == exp
+}
+
+priv fn mut_check_knn1_tie(offset: u64, mut_mode: u8) -> bool {
+    let far: f64 = (50u64 + offset * 10u64).to_f64()
+    let big: Vec<f64> = Vec.filled<f64>(17u64 * 4u64, 0.0)
+    big[16u64 * 4u64] = far
+    big[16u64 * 4u64 + 2u64] = far
+    let tree = FlatRTree.build_from_flat(big.view_of(), 17u64, 16u64) catch { InvalidBox { .. } => return false }
+    let out: Vec<i32> = Vec.filled<i32>(1u64, -1i32)
+    let got: u64 = neighbors_into_m(mut tree, far - 1.0, 0.0, 1.0, mut out.view_of_mut(), mut_mode)
+    got == 1u64 && out[0u64] == 16i32
+}
+
+priv fn mut_check_max_dist_underflow(mult: u64, mut_mode: u8) -> bool {
+    let eps: f64 = (1u64 + mult).to_f64() * 1e-170
+    let boxes: Vec<f64> = [0.0, 0.0, 0.0, 0.0, eps, 0.0, eps, 0.0]
+    let tree = FlatRTree.build_from_flat(boxes.view_of(), 2u64, 16u64) catch { InvalidBox { .. } => return false }
+    let out: Vec<i32> = Vec.filled<i32>(2u64, -1i32)
+    let got: u64 = neighbors_into_m(mut tree, 0.0, 0.0, 1e-200, mut out.view_of_mut(), mut_mode)
+    got == 1u64 && out[0u64] == 0i32
+}
+
+priv fn mut_check_max_dist_zero_subnormal(mult: u64, mut_mode: u8) -> bool {
+    let x: f64 = (1u64 + mult).to_f64() * 1e-310
+    let boxes: Vec<f64> = [0.0, 0.0, 0.0, 0.0, x, 0.0, x, 0.0]
+    let tree = FlatRTree.build_from_flat(boxes.view_of(), 2u64, 2u64) catch { InvalidBox { .. } => return false }
+    let out: Vec<i32> = Vec.filled<i32>(1u64, -1i32)
+    let ov: [i32] = out.view_of_mut()
+    let got: u64 = neighbors_into_m(mut tree, x, 0.0, 0.0, mut ov, mut_mode)
+    got == 1u64 && ov[0u64] == 1i32
+}
+
+test "package-private real mutation gate: precision and teeth (6/6 spatial mutants killed)" {
+    assert mut_check_overflow(0u64, 0u8)
+    assert mut_check_reversed(1u64, 0u8)
+    assert mut_check_knn1_tie(2u64, 0u8)
+    assert mut_check_max_dist_underflow(1u64, 0u8)
+    assert mut_check_max_dist_zero_subnormal(1u64, 0u8)
+
+    let m1 = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 11u64, trials: 20u64, name: "mut_is_finite_sum" },
+        |mut t| t.pick(5u64),
+        |k| mut_check_overflow(k, 1u8),
+        |k| mut_check_overflow(k, 0u8),
+    )
+    let m2 = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 12u64, trials: 20u64, name: "mut_reversed_box" },
+        |mut t| t.uint_span(1u64, 20u64),
+        |g| mut_check_reversed(g, 2u8),
+        |g| mut_check_reversed(g, 0u8),
+    )
+    let m3 = verify.check_compare<SpatialMutCase, bool>(
+        verify.TrialOptions { seed: 13u64, trials: 120u64, name: "mut_search_drop_leaf" },
+        gen_search_mut_case,
+        |c| mut_check_search_drop(c, 3u8),
+        |c| mut_check_search_drop(c, 0u8),
+    )
+    let m4 = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 14u64, trials: 20u64, name: "mut_knn1_tie" },
+        |mut t| t.uint_span(0u64, 10u64),
+        |off| mut_check_knn1_tie(off, 4u8),
+        |off| mut_check_knn1_tie(off, 0u8),
+    )
+    let m5 = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 15u64, trials: 20u64, name: "mut_max_dist_underflow" },
+        |mut t| t.uint_span(0u64, 8u64),
+        |mult| mut_check_max_dist_underflow(mult, 5u8),
+        |mult| mut_check_max_dist_underflow(mult, 0u8),
+    )
+    let m6 = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 18u64, trials: 20u64, name: "mut_max_dist_zero_underflow" },
+        |mut t| t.uint_span(0u64, 8u64),
+        |mult| mut_check_max_dist_zero_subnormal(mult, 6u8),
+        |mult| mut_check_max_dist_zero_subnormal(mult, 0u8),
+    )
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("is_finite_x_plus_y_overflow", m1, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+        verify.breaks("reversed_box_accepted", m2, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+        verify.breaks("dropped_search_leaf_match", m3, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+        verify.breaks("dropped_exact_max_dist_knn1", m4, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+        verify.breaks("max_dist_underflow", m5, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+        verify.breaks("max_dist_zero_underflow", m6, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+    ]
+    assert verify.all_break(checks) is Result.Ok(_)
+}
+
+test "export_soa and query_knn_soa_batch match FlatRTree.neighbors_into across k=1, 5, 20, 100 and max_dist=0" {
+    let boxes: Vec<f64> = make_boxes_f64(256u64, .Line, DATA_SEED)
+    let bv: [f64] = boxes.view_of()
+    let tree = FlatRTree.build_from_flat(bv, 256u64, 16u64)?
+    let (total, nl) = FlatRTree.soa_layout(256u64, 16u64)
+    let bx0: Vec<f64> = Vec.filled<f64>(total, 0.0)
+    let by0: Vec<f64> = Vec.filled<f64>(total, 0.0)
+    let bx1: Vec<f64> = Vec.filled<f64>(total, 0.0)
+    let by1: Vec<f64> = Vec.filled<f64>(total, 0.0)
+    let idx: Vec<i32> = Vec.filled<i32>(total, 0i32)
+    let bnd: Vec<u64> = Vec.filled<u64>(nl, 0u64)
+    assert tree.export_soa(mut bx0.view_of_mut(), mut by0.view_of_mut(), mut bx1.view_of_mut(), mut by1.view_of_mut(), mut idx.view_of_mut(), mut bnd.view_of_mut())
+    let probes: Vec<f64> = make_queries_f64(bv, 16u64, QUERY_SEED)
+    for k in [1u64, 5u64, 20u64, 100u64] {
+        let batch_out: Vec<i32> = Vec.filled<i32>(16u64 * k, -1i32)
+        let (got_total, ok_b) = query_knn_soa_batch(
+            bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bnd.view_of(),
+            256u64, 16u64, probes.view_of(), 16u64, k, std.f64.INFINITY, mut batch_out.view_of_mut(),
+        )
+        assert ok_b && got_total == 16u64 * k
+        let row: Vec<i32> = Vec.filled<i32>(k, -1i32)
+        for qi in 0u64..16u64 {
+            let c: u64 = tree.neighbors_into(probes[qi * 2u64], probes[qi * 2u64 + 1u64], std.f64.INFINITY, mut row.view_of_mut())
+            assert c == k
+            for j in 0u64..k { assert batch_out[qi * k + j] == row[j] }
+        }
+    }
+    let exact_q: Vec<f64> = [bv[0u64], bv[1u64]]
+    let exact_out: Vec<i32> = Vec.filled<i32>(4u64, -1i32)
+    let (zgot, zok) = query_knn_soa_batch(
+        bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bnd.view_of(),
+        256u64, 16u64, exact_q.view_of(), 1u64, 4u64, 0.0, mut exact_out.view_of_mut(),
+    )
+    assert zok && zgot >= 1u64 && exact_out[0u64] == 0i32
+
+    // Adversarial caller-owned SoA buffers & extreme u64 count/node_size guards (must fail closed, zero traps/cycles)
+    let (ov_tot, ov_lvl) = FlatRTree.soa_layout(0xffff_ffff_ffff_ffffu64, 16u64)
+    assert ov_tot == 0u64 && ov_lvl == 0u64
+    let (big_ns_tot, big_ns_lvl) = FlatRTree.soa_layout(17u64, 0xffff_ffff_ffff_ffffu64)
+    assert big_ns_tot == 18u64 && big_ns_lvl == 2u64
+    assert (try FlatRTree.build_from_flat(bv, 0x4000_0000_0000_0000u64, 16u64)) is Result.Err(_)
+    let huge_ns_tree = FlatRTree.build_from_flat(bv, 17u64, 0x7fff_ffff_ffff_ffffu64)?
+    assert huge_ns_tree.node_size == 17u64
+    // Padding on num_items == 0 (ok=true, 0 hits) and negative max_dist (ok=false)
+    let stale: Vec<i32> = [99i32, 88i32, 77i32, 66i32]
+    let (z0, ok0) = query_knn_soa_batch(bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bnd.view_of(), 0u64, 16u64, exact_q.view_of(), 1u64, 4u64, 10.0, mut stale.view_of_mut())
+    assert z0 == 0u64 && ok0 && stale[0u64] == -1i32 && stale[3u64] == -1i32
+    stale[0u64] = 42i32
+    let (zn, okn) = query_knn_soa_batch(bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bnd.view_of(), 256u64, 16u64, exact_q.view_of(), 1u64, 4u64, -1.0, mut stale.view_of_mut())
+    assert zn == 0u64 && !okn && stale[0u64] == -1i32
+    // Cyclic internal node pointer -> rejected without infinite loop
+    let bad_idx: Vec<i32> = idx.clone()
+    bad_idx[256u64] = 256i32
+    stale[0u64] = 55i32
+    let (zc, okc) = query_knn_soa_batch(bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), bad_idx.view_of(), bnd.view_of(), 256u64, 16u64, exact_q.view_of(), 1u64, 4u64, std.f64.INFINITY, mut stale.view_of_mut())
+    assert zc == 0u64 && !okc && stale[0u64] == -1i32
+    // OOB leaf item ID -> rejected cleanly
+    let bad_leaf: Vec<i32> = idx.clone()
+    bad_leaf[0u64] = 256i32
+    stale[0u64] = 55i32
+    let (zl, okl) = query_knn_soa_batch(bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), bad_leaf.view_of(), bnd.view_of(), 256u64, 16u64, exact_q.view_of(), 1u64, 4u64, std.f64.INFINITY, mut stale.view_of_mut())
+    assert zl == 0u64 && !okl && stale[0u64] == -1i32
+    // NaN box in caller SoA -> rejected (never returns fake distance 0)
+    let bad_bx0: Vec<f64> = bx0.clone()
+    bad_bx0[0u64] = std.f64.NAN
+    stale[0u64] = 55i32
+    let (z_nan, ok_nan) = query_knn_soa_batch(bad_bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bnd.view_of(), 256u64, 16u64, exact_q.view_of(), 1u64, 4u64, std.f64.INFINITY, mut stale.view_of_mut())
+    assert z_nan == 0u64 && !ok_nan && stale[0u64] == -1i32
+    // Wrong level_bounds array -> rejected
+    let bad_bnd: Vec<u64> = [1u64, 2u64, 3u64]
+    let (zb, okb) = query_knn_soa_batch(bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bad_bnd.view_of(), 256u64, 16u64, exact_q.view_of(), 1u64, 4u64, std.f64.INFINITY, mut stale.view_of_mut())
+    assert zb == 0u64 && !okb
+    // q_count == 0 still validates SoA and max_dist
+    let empty_q: Vec<f64> = Vec.new<f64>()
+    let empty_out: Vec<i32> = Vec.new<i32>()
+    let (z0b, ok0b) = query_knn_soa_batch(bad_bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bnd.view_of(), 256u64, 16u64, empty_q.view_of(), 0u64, 4u64, std.f64.INFINITY, mut empty_out.view_of_mut())
+    assert z0b == 0u64 && !ok0b
+    let (z0g, ok0g) = query_knn_soa_batch(bx0.view_of(), by0.view_of(), bx1.view_of(), by1.view_of(), idx.view_of(), bnd.view_of(), 256u64, 16u64, empty_q.view_of(), 0u64, 4u64, std.f64.INFINITY, mut empty_out.view_of_mut())
+    assert z0g == 0u64 && ok0g
+    // build_from_sorted_soa validates leaf boxes and indices directly
+    let s_bx0: Vec<f64> = [0.0, std.f64.NAN]; let s_by0: Vec<f64> = [0.0, 0.0]
+    let s_bx1: Vec<f64> = [1.0, 1.0]; let s_by1: Vec<f64> = [1.0, 1.0]; let s_idx: Vec<i32> = [0i32, 1i32]
+    assert (try FlatRTree.build_from_sorted_soa(move s_bx0, move s_by0, move s_bx1, move s_by1, move s_idx, 2u64, 16u64, 0.0, 0.0, 1.0, 1.0)) is Result.Err(_)
+    let n_bx0: Vec<f64> = [0.0, 1.0]; let n_by0: Vec<f64> = [0.0, 0.0]
+    let n_bx1: Vec<f64> = [1.0, 2.0]; let n_by1: Vec<f64> = [1.0, 1.0]; let n_idx: Vec<i32> = [0i32, -1i32]
+    assert (try FlatRTree.build_from_sorted_soa(move n_bx0, move n_by0, move n_bx1, move n_by1, move n_idx, 2u64, 16u64, 0.0, 0.0, 2.0, 1.0)) is Result.Err(_)
+    let o_bx0: Vec<f64> = [0.0, 5.0]; let o_by0: Vec<f64> = [0.0, 0.0]
+    let o_bx1: Vec<f64> = [1.0, 6.0]; let o_by1: Vec<f64> = [1.0, 1.0]; let o_idx: Vec<i32> = [0i32, 1i32]
+    assert (try FlatRTree.build_from_sorted_soa(move o_bx0, move o_by0, move o_bx1, move o_by1, move o_idx, 2u64, 16u64, 0.0, 0.0, 2.0, 1.0)) is Result.Err(_)
+    // Infinite max_dist over subnormal (1e-200) and huge (1e200) coordinates rescales without distance collapse (both FlatRTree & query_knn_soa_batch)
+    let sub_boxes: Vec<f64> = [1e-200, 0.0, 1e-200, 0.0, 5e-200, 0.0, 5e-200, 0.0]
+    let sub_t = FlatRTree.build_from_flat(sub_boxes.view_of(), 2u64, 16u64)?
+    let sub_k: Vec<i32> = sub_t.neighbors(4e-200, 0.0, 1u64, std.f64.INFINITY)
+    assert sub_k.len() == 1u64 && sub_k[0u64] == 1i32
+    let (s_tot, s_nl) = FlatRTree.soa_layout(2u64, 16u64)
+    let sbx0: Vec<f64> = Vec.filled<f64>(s_tot, 0.0); let sby0: Vec<f64> = Vec.filled<f64>(s_tot, 0.0)
+    let sbx1: Vec<f64> = Vec.filled<f64>(s_tot, 0.0); let sby1: Vec<f64> = Vec.filled<f64>(s_tot, 0.0)
+    let sidx: Vec<i32> = Vec.filled<i32>(s_tot, 0i32); let sbnd: Vec<u64> = Vec.filled<u64>(s_nl, 0u64)
+    assert sub_t.export_soa(mut sbx0.view_of_mut(), mut sby0.view_of_mut(), mut sbx1.view_of_mut(), mut sby1.view_of_mut(), mut sidx.view_of_mut(), mut sbnd.view_of_mut())
+    let sq_sub: Vec<f64> = [4e-200, 0.0]; let so_sub: Vec<i32> = [-1i32]
+    let (sk_cnt, sk_ok) = query_knn_soa_batch(sbx0.view_of(), sby0.view_of(), sbx1.view_of(), sby1.view_of(), sidx.view_of(), sbnd.view_of(), 2u64, 16u64, sq_sub.view_of(), 1u64, 1u64, std.f64.INFINITY, mut so_sub.view_of_mut())
+    assert sk_ok && sk_cnt == 1u64 && so_sub[0u64] == 1i32
+
+    let huge_boxes: Vec<f64> = [1e200, 0.0, 1e200, 0.0, 5e200, 0.0, 5e200, 0.0]
+    let huge_t = FlatRTree.build_from_flat(huge_boxes.view_of(), 2u64, 16u64)?
+    let huge_k: Vec<i32> = huge_t.neighbors(4e200, 0.0, 1u64, std.f64.INFINITY)
+    assert huge_k.len() == 1u64 && huge_k[0u64] == 1i32
+    assert huge_t.export_soa(mut sbx0.view_of_mut(), mut sby0.view_of_mut(), mut sbx1.view_of_mut(), mut sby1.view_of_mut(), mut sidx.view_of_mut(), mut sbnd.view_of_mut())
+    let sq_huge: Vec<f64> = [4e200, 0.0]; let so_huge: Vec<i32> = [-1i32]
+    let (hk_cnt, hk_ok) = query_knn_soa_batch(sbx0.view_of(), sby0.view_of(), sbx1.view_of(), sby1.view_of(), sidx.view_of(), sbnd.view_of(), 2u64, 16u64, sq_huge.view_of(), 1u64, 1u64, std.f64.INFINITY, mut so_huge.view_of_mut())
+    assert hk_ok && hk_cnt == 1u64 && so_huge[0u64] == 1i32
+    // Full f64::MAX span ([-1.5e308, +1.5e308] and sh >= 1e307) with max_dist == INFINITY rescales cleanly without overflow
+    let max_boxes: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.9e308, 0.0, 0.9e308, 0.0]
+    let max_t = FlatRTree.build_from_flat(max_boxes.view_of(), 2u64, 16u64)?
+    let max_k: Vec<i32> = max_t.neighbors(1.0e308, 0.0, 2u64, std.f64.INFINITY)
+    assert max_k.len() == 2u64 && max_k[0u64] == 1i32 && max_k[1u64] == 0i32
+    assert max_t.export_soa(mut sbx0.view_of_mut(), mut sby0.view_of_mut(), mut sbx1.view_of_mut(), mut sby1.view_of_mut(), mut sidx.view_of_mut(), mut sbnd.view_of_mut())
+    let sq_max: Vec<f64> = [1.0e308, 0.0]; let so_max: Vec<i32> = [-1i32, -1i32]
+    let (mk_cnt, mk_ok) = query_knn_soa_batch(sbx0.view_of(), sby0.view_of(), sbx1.view_of(), sby1.view_of(), sidx.view_of(), sbnd.view_of(), 2u64, 16u64, sq_max.view_of(), 1u64, 2u64, std.f64.INFINITY, mut so_max.view_of_mut())
+    assert mk_ok && mk_cnt == 2u64 && so_max[0u64] == 1i32 && so_max[1u64] == 0i32
+    let wide_boxes: Vec<f64> = [-1.5e308, -1.5e308, -1.5e308, -1.5e308, 1.4e308, 1.4e308, 1.4e308, 1.4e308]
+    let wide_t = FlatRTree.build_from_flat(wide_boxes.view_of(), 2u64, 16u64)?
+    let wide_k: Vec<i32> = wide_t.neighbors(1.5e308, 1.5e308, 2u64, std.f64.INFINITY)
+    assert wide_k.len() == 2u64 && wide_k[0u64] == 1i32 && wide_k[1u64] == 0i32
+    // MIN_SUBNORMAL (2^-1074) coordinates with max_dist == INFINITY (FlatRTree & query_knn_soa_batch)
+    let min_sub: f64 = 4.9406564584124654e-324
+    let msub_boxes: Vec<f64> = [0.0, 0.0, 0.0, 0.0, min_sub, 0.0, min_sub, 0.0]
+    let msub_t = FlatRTree.build_from_flat(msub_boxes.view_of(), 2u64, 16u64)?
+    let msub_k: Vec<i32> = msub_t.neighbors(min_sub, 0.0, 2u64, std.f64.INFINITY)
+    assert msub_k.len() == 2u64 && msub_k[0u64] == 1i32 && msub_k[1u64] == 0i32
+    assert msub_t.export_soa(mut sbx0.view_of_mut(), mut sby0.view_of_mut(), mut sbx1.view_of_mut(), mut sby1.view_of_mut(), mut sidx.view_of_mut(), mut sbnd.view_of_mut())
+    let sq_msub: Vec<f64> = [min_sub, 0.0]; let so_msub: Vec<i32> = [-1i32, -1i32]
+    let (ms_cnt, ms_ok) = query_knn_soa_batch(sbx0.view_of(), sby0.view_of(), sbx1.view_of(), sby1.view_of(), sidx.view_of(), sbnd.view_of(), 2u64, 16u64, sq_msub.view_of(), 1u64, 2u64, std.f64.INFINITY, mut so_msub.view_of_mut())
+    assert ms_ok && ms_cnt == 2u64 && so_msub[0u64] == 1i32 && so_msub[1u64] == 0i32
+    // Mixed-scale underflow escalation under normal max_dist = 1.0 (k=1, k=2, k=40) + multi-decade subnormal ordering + overflow-tail
+    let mix_boxes: Vec<f64> = Vec.with_capacity<f64>(40u64 * 4u64)
+    mix_boxes.push(0.0); mix_boxes.push(0.0); mix_boxes.push(0.0); mix_boxes.push(0.0)
+    mix_boxes.push(1e-200); mix_boxes.push(0.0); mix_boxes.push(1e-200); mix_boxes.push(0.0)
+    mix_boxes.push(1e-320); mix_boxes.push(0.0); mix_boxes.push(1e-320); mix_boxes.push(0.0)
+    mix_boxes.push(2e-320); mix_boxes.push(0.0); mix_boxes.push(2e-320); mix_boxes.push(0.0)
+    mix_boxes.push(1e-155); mix_boxes.push(0.0); mix_boxes.push(1e-155); mix_boxes.push(0.0)
+    for i in 5u64..40u64 {
+        let px: f64 = 10.0 + i.to_f64()
+        mix_boxes.push(px); mix_boxes.push(0.0); mix_boxes.push(px); mix_boxes.push(0.0)
+    }
+    let mix_t = FlatRTree.build_from_flat(mix_boxes.view_of(), 40u64, 8u64)?
+    let mk1: Vec<i32> = mix_t.neighbors(1e-200, 0.0, 1u64, 1.0)
+    assert mk1.len() == 1u64 && mk1[0u64] == 1i32
+    let mk2: Vec<i32> = mix_t.neighbors(1.5e-200, 0.0, 2u64, 1.0)
+    assert mk2.len() == 2u64 && mk2[0u64] == 1i32
+    let mk5: Vec<i32> = mix_t.neighbors(0.0, 0.0, 5u64, 1.0)
+    assert mk5.len() == 5u64 && mk5[0u64] == 0i32 && mk5[1u64] == 2i32 && mk5[2u64] == 3i32 && mk5[3u64] == 1i32 && mk5[4u64] == 4i32
+    let mk40: Vec<i32> = mix_t.neighbors(0.0, 0.0, 40u64, 100.0)
+    assert mk40.len() == 40u64 && mk40[0u64] == 0i32 && mk40[1u64] == 2i32 && mk40[2u64] == 3i32 && mk40[3u64] == 1i32 && mk40[4u64] == 4i32
+    let (mtot, mnl) = FlatRTree.soa_layout(40u64, 8u64)
+    let mbx0: Vec<f64> = Vec.filled<f64>(mtot, 0.0); let mby0: Vec<f64> = Vec.filled<f64>(mtot, 0.0)
+    let mbx1: Vec<f64> = Vec.filled<f64>(mtot, 0.0); let mby1: Vec<f64> = Vec.filled<f64>(mtot, 0.0)
+    let midx: Vec<i32> = Vec.filled<i32>(mtot, 0i32); let mbnd: Vec<u64> = Vec.filled<u64>(mnl, 0u64)
+    assert mix_t.export_soa(mut mbx0.view_of_mut(), mut mby0.view_of_mut(), mut mbx1.view_of_mut(), mut mby1.view_of_mut(), mut midx.view_of_mut(), mut mbnd.view_of_mut())
+    let mq1: Vec<f64> = [1e-200, 0.0]; let mo1: Vec<i32> = [-1i32]
+    let (mg1, mok1) = query_knn_soa_batch(mbx0.view_of(), mby0.view_of(), mbx1.view_of(), mby1.view_of(), midx.view_of(), mbnd.view_of(), 40u64, 8u64, mq1.view_of(), 1u64, 1u64, 1.0, mut mo1.view_of_mut())
+    assert mok1 && mg1 == 1u64 && mo1[0u64] == 1i32
+    let mq0: Vec<f64> = [0.0, 0.0]; let mo5: Vec<i32> = Vec.filled<i32>(5u64, -1i32)
+    let (mg5, mok5) = query_knn_soa_batch(mbx0.view_of(), mby0.view_of(), mbx1.view_of(), mby1.view_of(), midx.view_of(), mbnd.view_of(), 40u64, 8u64, mq0.view_of(), 1u64, 5u64, 1.0, mut mo5.view_of_mut())
+    assert mok5 && mg5 == 5u64 && mo5[0u64] == 0i32 && mo5[1u64] == 2i32 && mo5[2u64] == 3i32 && mo5[3u64] == 1i32 && mo5[4u64] == 4i32
+    let mo40: Vec<i32> = Vec.filled<i32>(40u64, -1i32)
+    let (mg40, mok40) = query_knn_soa_batch(mbx0.view_of(), mby0.view_of(), mbx1.view_of(), mby1.view_of(), midx.view_of(), mbnd.view_of(), 40u64, 8u64, mq0.view_of(), 1u64, 40u64, 100.0, mut mo40.view_of_mut())
+    assert mok40 && mg40 == 40u64 && mo40[0u64] == 0i32 && mo40[1u64] == 2i32 && mo40[2u64] == 3i32 && mo40[3u64] == 1i32 && mo40[4u64] == 4i32
+    // Combined MIN_SUBNORMAL + overflow-tail (> f64::MAX distance) tree under max_dist == INFINITY
+    let span_boxes: Vec<f64> = [
+        min_sub, 0.0, min_sub, 0.0,
+        min_sub * 2.0, 0.0, min_sub * 2.0, 0.0,
+        -1.5e308, -1.5e308, -1.5e308, -1.5e308,
+    ]
+    let span_t = FlatRTree.build_from_flat(span_boxes.view_of(), 3u64, 2u64)?
+    let span_k: Vec<i32> = span_t.neighbors(0.0, 0.0, 3u64, std.f64.INFINITY)
+    assert span_k.len() == 3u64 && span_k[0u64] == 0i32 && span_k[1u64] == 1i32 && span_k[2u64] == 2i32
+    // Subnormal 2D diagonal vs axis-aligned at MIN_SUBNORMAL (sqrt(2)*2^-1074 > 2^-1074)
+    let diag_boxes: Vec<f64> = [min_sub, min_sub, min_sub, min_sub, min_sub, 0.0, min_sub, 0.0]
+    let diag_t = FlatRTree.build_from_flat(diag_boxes.view_of(), 2u64, 16u64)?
+    let dk1: Vec<i32> = diag_t.neighbors(0.0, 0.0, 1u64, std.f64.INFINITY)
+    assert dk1.len() == 1u64 && dk1[0u64] == 1i32
+    let dr_only: Vec<f64> = [min_sub, min_sub, min_sub, min_sub]
+    let dr_t = FlatRTree.build_from_flat(dr_only.view_of(), 1u64, 16u64)?
+    assert dr_t.neighbors(0.0, 0.0, 1u64, min_sub).is_empty()
+    assert diag_t.export_soa(mut sbx0.view_of_mut(), mut sby0.view_of_mut(), mut sbx1.view_of_mut(), mut sby1.view_of_mut(), mut sidx.view_of_mut(), mut sbnd.view_of_mut())
+    let dq0: Vec<f64> = [0.0, 0.0]; let do1: Vec<i32> = [-1i32]
+    let (dg1, dok1) = query_knn_soa_batch(sbx0.view_of(), sby0.view_of(), sbx1.view_of(), sby1.view_of(), sidx.view_of(), sbnd.view_of(), 2u64, 16u64, dq0.view_of(), 1u64, 1u64, std.f64.INFINITY, mut do1.view_of_mut())
+    assert dok1 && dg1 == 1u64 && do1[0u64] == 1i32
+    let (dg_r, dok_r) = query_knn_soa_batch(sbx0.view_of(), sby0.view_of(), sbx1.view_of(), sby1.view_of(), sidx.view_of(), sbnd.view_of(), 2u64, 16u64, dq0.view_of(), 1u64, 2u64, min_sub, mut so_msub.view_of_mut())
+    assert dok_r && dg_r == 1u64 && so_msub[0u64] == 1i32
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn zero_alloc_rtree_queries(mut tree: FlatRTree, mut out: [i32]) -> u64 {
+    let a: u64 = tree.search_into(-64.0, -64.0, 64.0, 64.0, mut out)
+    let b: u64 = tree.neighbors_into(12.5, -8.25, std.f64.INFINITY, mut out[0u64..1u64])
+    let c: u64 = tree.neighbors_into(12.5, -8.25, std.f64.INFINITY, mut out[0u64..16u64])
+    let d: u64 = tree.neighbors_into(12.5, -8.25, std.f64.INFINITY, mut out[0u64..64u64])
+    a + b + c + d
+}
+
+test "compiler-enforced @budget(max_heap_allocs: 0, max_buffer_copies: 0) on warmed FlatRTree queries" {
+    let boxes: Vec<f64> = make_boxes_f64(2048u64, .Uniform, DATA_SEED)
+    let tree = FlatRTree.build_from_flat(boxes.view_of(), 2048u64, 16u64)?
+    let out: Vec<i32> = Vec.filled<i32>(2048u64, -1i32)
+    let ov: [i32] = out.view_of_mut()
+    // Warm up internal heaps to steady capacity once
+    let _: u64 = tree.neighbors_into(12.5, -8.25, std.f64.INFINITY, mut ov[0u64..64u64])
+    let total: u64 = zero_alloc_rtree_queries(mut tree, mut ov)
+    assert total >= 81u64
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "bench_algos"
+    entry: "bench_algos.main"
+    caps: [.Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "search" }
+        Dep { name: "graph" }
+    ]
+}

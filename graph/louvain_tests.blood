@@ -1,0 +1,147 @@
+namespace graph
+
+test "louvain_communities recovers planted 4-clique structure and validates negative/empty inputs" {
+    // 4 cliques of 6 nodes (24 nodes total), dense intra-clique (weight 5.0) + sparse bridge edges (weight 0.2)
+    let src: Vec<u32> = Vec.new<u32>()
+    let dst: Vec<u32> = Vec.new<u32>()
+    let wts: Vec<f64> = Vec.new<f64>()
+    for cl in 0u64..4u64 {
+        let base: u64 = cl * 6u64
+        for a in 0u64..6u64 {
+            for b in (a + 1u64)..6u64 {
+                src.push((base + a).to_u32())
+                dst.push((base + b).to_u32())
+                wts.push(5.0)
+            }
+        }
+    }
+    // Ring of weak bridges between cliques
+    src.push(0u32); dst.push(6u32); wts.push(0.2)
+    src.push(6u32); dst.push(12u32); wts.push(0.2)
+    src.push(12u32); dst.push(18u32); wts.push(0.2)
+    src.push(18u32); dst.push(0u32); wts.push(0.2)
+
+    let g = build_undirected_csr(24u64, src.view_of(), dst.view_of(), wts.view_of())?
+    let res = louvain_communities(g, 1.0, 16u64, 1e-6)
+    assert res.count == 4u64
+    assert res.modularity > 0.70
+    // All nodes inside each clique share one community; distinct cliques have distinct communities
+    for cl in 0u64..4u64 {
+        let c0: i32 = res.communities[cl * 6u64]
+        for a in 1u64..6u64 { assert res.communities[cl * 6u64 + a] == c0 }
+    }
+    assert res.communities[0u64] != res.communities[6u64]
+    assert res.communities[6u64] != res.communities[12u64]
+    assert res.communities[12u64] != res.communities[18u64]
+
+    // resolution == 0.0 is valid (merges connected graph into 1 community with Q = 1.0)
+    let r0 = louvain_communities(g, 0.0, 16u64, 1e-6)
+    assert r0.count == 1u64 && std.f64.abs(r0.modularity - 1.0) <= 1e-12
+
+    // Negative weight rejected cleanly
+    let bad_s: Vec<u32> = [0u32]
+    let bad_t: Vec<u32> = [1u32]
+    let bad_w: Vec<f64> = [-1.0]
+    assert (try build_undirected_csr(2u64, bad_s.view_of(), bad_t.view_of(), bad_w.view_of())) is Result.Err(_)
+
+    // Disconnected zero-edge graph stays valid with Q = 0.0
+    let empty_u: Vec<u32> = Vec.new<u32>()
+    let empty_f: Vec<f64> = Vec.new<f64>()
+    let eg = build_undirected_csr(5u64, empty_u.view_of(), empty_u.view_of(), empty_f.view_of())?
+    let eres = louvain_communities(eg, 1.0, 16u64, 1e-6)
+    assert eres.count == 5u64 && eres.modularity == 0.0 && eres.levels == 0u64
+
+    // Empty (0 nodes), 1-node self-loop, NaN weight rejected
+    let g0 = build_undirected_csr(0u64, empty_u.view_of(), empty_u.view_of(), empty_f.view_of())?
+    let r_empty = louvain_communities(g0, 1.0, 16u64, 1e-6)
+    assert r_empty.count == 0u64 && r_empty.communities.is_empty()
+    let s0: Vec<u32> = [0u32]
+    let s1: Vec<u32> = [1u32]
+    let w2: Vec<f64> = [2.0]
+    let g1 = build_undirected_csr(1u64, s0.view_of(), s0.view_of(), w2.view_of())?
+    let r1 = louvain_communities(g1, 1.0, 16u64, 1e-6)
+    assert r1.count == 1u64 && r1.communities[0u64] == 0i32
+    let nan_w: Vec<f64> = [std.f64.NAN]
+    assert (try build_undirected_csr(2u64, s0.view_of(), s1.view_of(), nan_w.view_of())) is Result.Err(_)
+
+    // Regression: parallel zero-weight edges must not saturate touched[] or leak scratch[] across iterations
+    let zs: Vec<u32> = Vec.new<u32>()
+    let zt: Vec<u32> = Vec.new<u32>()
+    let zw: Vec<f64> = Vec.new<f64>()
+    for _ in 0u64..12u64 { zs.push(0u32); zt.push(1u32); zw.push(0.0) }
+    zs.push(0u32); zt.push(2u32); zw.push(5.0)
+    zs.push(1u32); zt.push(3u32); zw.push(5.0)
+    zs.push(2u32); zt.push(3u32); zw.push(0.1)
+    let zg = build_undirected_csr(4u64, zs.view_of(), zt.view_of(), zw.view_of())?
+    let zres = louvain_communities(zg, 1.0, 16u64, 1e-6)
+    assert zres.count == 2u64
+    assert zres.communities[0u64] == zres.communities[2u64]
+    assert zres.communities[1u64] == zres.communities[3u64]
+    assert zres.communities[0u64] != zres.communities[1u64]
+    assert std.f64.abs(zres.modularity - compute_modularity(zg, zres.communities.view_of(), 1.0)) <= 1e-12
+    assert (try build_undirected_csr(0x8000_0000u64, empty_u.view_of(), empty_u.view_of(), empty_f.view_of())) is Result.Err(_)
+    // Regression: extreme ~1e308 edge weights whose total weight overflows f64::MAX must not yield NaN modularity
+    let hs: Vec<u32> = [0u32, 1u32]
+    let ht: Vec<u32> = [1u32, 2u32]
+    let hw: Vec<f64> = [1e308, 1e308]
+    let hg = build_undirected_csr(3u64, hs.view_of(), ht.view_of(), hw.view_of())?
+    let hres = louvain_communities(hg, 1.0, 16u64, 1e-6)
+    assert std.f64.is_finite(hres.modularity)
+}
+
+priv fn mut_check_louvain_loop(w_int: u64, mut_mode: u8) -> bool {
+    // 2 nodes with an edge (w=1.0) and a self-loop on node 0 (w=1+w_int): exact Q for {0},{1} depends on 2*loop
+    let lw: f64 = (1u64 + w_int).to_f64()
+    let src: Vec<u32> = [0u32, 0u32]
+    let dst: Vec<u32> = [1u32, 0u32]
+    let wts: Vec<f64> = [1.0, lw]
+    let g = build_undirected_csr(2u64, src.view_of(), dst.view_of(), wts.view_of()) catch { GraphError { .. } => return false }
+    let comm: Vec<i32> = [0i32, 1i32]
+    let q: f64 = compute_modularity_m(g, comm.view_of(), 1.0, mut_mode)
+    let two_m: f64 = 2.0 + 2.0 * lw
+    let d0: f64 = 1.0 + 2.0 * lw
+    let d1: f64 = 1.0
+    let exp_q: f64 = (2.0 * lw) / two_m - (d0 / two_m) * (d0 / two_m) - (d1 / two_m) * (d1 / two_m)
+    std.f64.abs(q - exp_q) <= 1e-12
+}
+
+test "package-private real mutation gate: Louvain 2x self-loop modularity factor killed" {
+    assert mut_check_louvain_loop(1u64, 0u8)
+    let m = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 24u64, trials: 20u64, name: "mut_louvain_self_loop" },
+        |mut t| t.uint_span(0u64, 20u64),
+        |k| mut_check_louvain_loop(k, 1u8),
+        |k| mut_check_louvain_loop(k, 0u8),
+    )
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("louvain_self_loop_factor_bug", m, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+    ]
+    assert verify.all_break(checks) is Result.Ok(_)
+}
+
+priv fn mut_check_louvain_coarse_loops(w_int: u64, mut_mode: u8) -> bool {
+    // 2-node clique (edge w = 1 + w_int) collapsed into 1 super-node: coarse loop weight MUST be w (not 2*w).
+    let ew: f64 = (1u64 + w_int).to_f64()
+    let src: Vec<u32> = [0u32]
+    let dst: Vec<u32> = [1u32]
+    let wts: Vec<f64> = [ew]
+    let g = build_undirected_csr(2u64, src.view_of(), dst.view_of(), wts.view_of()) catch { GraphError { .. } => return false }
+    let comm: Vec<i32> = [0i32, 0i32]
+    let coarse = build_coarse_graph_m(g, comm.view_of(), 1u64, mut_mode)
+    // Total edge weight 2m must be preserved identically after coarsening: 2*coarse.loops[0] == 2*ew
+    coarse.node_count == 1u64 && std.f64.abs(coarse.loops[0u64] - ew) <= 1e-12
+}
+
+test "package-private real mutation gate: Louvain coarse-graph intra-edge self-loop halving killed" {
+    assert mut_check_louvain_coarse_loops(1u64, 0u8)
+    let m = verify.check_compare<u64, bool>(
+        verify.TrialOptions { seed: 27u64, trials: 20u64, name: "mut_louvain_coarse_loops" },
+        |mut t| t.uint_span(0u64, 20u64),
+        |k| mut_check_louvain_coarse_loops(k, 1u8),
+        |k| mut_check_louvain_coarse_loops(k, 0u8),
+    )
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("louvain_coarse_self_loop_double_count", m, verify.BreakOptions { op: .Some("compare"), kind: .Some(verify.FailureKind.DiffDiverge) }),
+    ]
+    assert verify.all_break(checks) is Result.Ok(_)
+}

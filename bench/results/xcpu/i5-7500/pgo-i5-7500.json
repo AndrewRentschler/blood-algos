@@ -1,0 +1,355 @@
+{
+  "tag": "pgo-i5-7500",
+  "captured_at": "2026-12-27T14:01:13.240Z",
+  "host": "linux-x64",
+  "rounds": 51,
+  "profdata_tool": "llvm-profdata",
+  "binary_sizes_bytes": {
+    "rtree_thin": 411992,
+    "rtree_full": 411992,
+    "rtree_thin_pgo": 297304,
+    "rtree_full_pgo": 297304,
+    "algos_thin": 321880,
+    "algos_full": 321880,
+    "algos_thin_pgo": 219480,
+    "algos_full_pgo": 219480
+  },
+  "load_before": [
+    1.46,
+    1.22,
+    0.86
+  ],
+  "load_after": [
+    1.23,
+    1.21,
+    0.9
+  ],
+  "canary_before_ns": 6102712,
+  "canary_after_ns": 6092109,
+  "canary_drift_pct": -0.17,
+  "canary_ok": true,
+  "results": [
+    {
+      "key": "build-uniform-1M",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "profile": "thin",
+          "rounds": 51,
+          "median_ns": 67370483,
+          "ci95_lo_ns": 67178576,
+          "ci95_hi_ns": 67561799,
+          "p95_ns": 68223015,
+          "p99_ns": 68915575,
+          "checksum": "11766124233192199649"
+        },
+        {
+          "profile": "full",
+          "rounds": 51,
+          "median_ns": 67250121,
+          "ci95_lo_ns": 67103108,
+          "ci95_hi_ns": 67428338,
+          "p95_ns": 68171827,
+          "p99_ns": 69582931,
+          "checksum": "11766124233192199649"
+        },
+        {
+          "profile": "thin_pgo",
+          "rounds": 51,
+          "median_ns": 58103165,
+          "ci95_lo_ns": 57962734,
+          "ci95_hi_ns": 58228758,
+          "p95_ns": 59351962,
+          "p99_ns": 59933878,
+          "checksum": "11766124233192199649"
+        },
+        {
+          "profile": "full_pgo",
+          "rounds": 51,
+          "median_ns": 58070795,
+          "ci95_lo_ns": 57934011,
+          "ci95_hi_ns": 58152553,
+          "p95_ns": 58792039,
+          "p99_ns": 59038336,
+          "checksum": "11766124233192199649"
+        }
+      ]
+    },
+    {
+      "key": "knn-into-uniform-1M-k1",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "profile": "thin",
+          "rounds": 51,
+          "median_ns": 3103559,
+          "ci95_lo_ns": 3085757,
+          "ci95_hi_ns": 3115262,
+          "p95_ns": 3229376,
+          "p99_ns": 3270739,
+          "checksum": "11223623848468327938"
+        },
+        {
+          "profile": "full",
+          "rounds": 51,
+          "median_ns": 3104222,
+          "ci95_lo_ns": 3093449,
+          "ci95_hi_ns": 3117287,
+          "p95_ns": 3148090,
+          "p99_ns": 3226202,
+          "checksum": "11223623848468327938"
+        },
+        {
+          "profile": "thin_pgo",
+          "rounds": 51,
+          "median_ns": 2932146,
+          "ci95_lo_ns": 2917454,
+          "ci95_hi_ns": 2940757,
+          "p95_ns": 3005001,
+          "p99_ns": 3015439,
+          "checksum": "11223623848468327938"
+        },
+        {
+          "profile": "full_pgo",
+          "rounds": 51,
+          "median_ns": 2933438,
+          "ci95_lo_ns": 2920442,
+          "ci95_hi_ns": 2942136,
+          "p95_ns": 3042780,
+          "p99_ns": 3046037,
+          "checksum": "11223623848468327938"
+        }
+      ]
+    },
+    {
+      "key": "knn-into-line-1M-k100",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "profile": "thin",
+          "rounds": 51,
+          "median_ns": 46088034,
+          "ci95_lo_ns": 46036384,
+          "ci95_hi_ns": 46139721,
+          "p95_ns": 46446715,
+          "p99_ns": 46477637,
+          "checksum": "917876616661217939"
+        },
+        {
+          "profile": "full",
+          "rounds": 51,
+          "median_ns": 46145403,
+          "ci95_lo_ns": 46120654,
+          "ci95_hi_ns": 46185117,
+          "p95_ns": 46874312,
+          "p99_ns": 47886381,
+          "checksum": "917876616661217939"
+        },
+        {
+          "profile": "thin_pgo",
+          "rounds": 51,
+          "median_ns": 43605611,
+          "ci95_lo_ns": 43556002,
+          "ci95_hi_ns": 43639378,
+          "p95_ns": 44722262,
+          "p99_ns": 45396928,
+          "checksum": "917876616661217939"
+        },
+        {
+          "profile": "full_pgo",
+          "rounds": 51,
+          "median_ns": 43577410,
+          "ci95_lo_ns": 43533301,
+          "ci95_hi_ns": 43619916,
+          "p95_ns": 43902492,
+          "p99_ns": 44467537,
+          "checksum": "917876616661217939"
+        }
+      ]
+    },
+    {
+      "key": "astar-radix",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "profile": "thin",
+          "rounds": 51,
+          "median_ns": 850748,
+          "ci95_lo_ns": 848711,
+          "ci95_hi_ns": 857423,
+          "p95_ns": 865129,
+          "p99_ns": 869800,
+          "checksum": "15399967201829045625"
+        },
+        {
+          "profile": "full",
+          "rounds": 51,
+          "median_ns": 850371,
+          "ci95_lo_ns": 848968,
+          "ci95_hi_ns": 856437,
+          "p95_ns": 864952,
+          "p99_ns": 867835,
+          "checksum": "15399967201829045625"
+        },
+        {
+          "profile": "thin_pgo",
+          "rounds": 51,
+          "median_ns": 861157,
+          "ci95_lo_ns": 859410,
+          "ci95_hi_ns": 867396,
+          "p95_ns": 877343,
+          "p99_ns": 879141,
+          "checksum": "15399967201829045625"
+        },
+        {
+          "profile": "full_pgo",
+          "rounds": 51,
+          "median_ns": 860444,
+          "ci95_lo_ns": 858668,
+          "ci95_hi_ns": 863862,
+          "p95_ns": 873936,
+          "p99_ns": 875813,
+          "checksum": "15399967201829045625"
+        }
+      ]
+    },
+    {
+      "key": "hex-bfs",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "profile": "thin",
+          "rounds": 51,
+          "median_ns": 515253,
+          "ci95_lo_ns": 511112,
+          "ci95_hi_ns": 524144,
+          "p95_ns": 542264,
+          "p99_ns": 545583,
+          "checksum": "11255845154766958404"
+        },
+        {
+          "profile": "full",
+          "rounds": 51,
+          "median_ns": 514821,
+          "ci95_lo_ns": 512630,
+          "ci95_hi_ns": 519652,
+          "p95_ns": 541193,
+          "p99_ns": 543015,
+          "checksum": "11255845154766958404"
+        },
+        {
+          "profile": "thin_pgo",
+          "rounds": 51,
+          "median_ns": 583670,
+          "ci95_lo_ns": 571673,
+          "ci95_hi_ns": 596029,
+          "p95_ns": 608490,
+          "p99_ns": 609847,
+          "checksum": "11255845154766958404"
+        },
+        {
+          "profile": "full_pgo",
+          "rounds": 51,
+          "median_ns": 573252,
+          "ci95_lo_ns": 570811,
+          "ci95_hi_ns": 586295,
+          "p95_ns": 601120,
+          "p99_ns": 610283,
+          "checksum": "11255845154766958404"
+        }
+      ]
+    },
+    {
+      "key": "dijkstra",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "profile": "thin",
+          "rounds": 51,
+          "median_ns": 7018402,
+          "ci95_lo_ns": 6988286,
+          "ci95_hi_ns": 7078310,
+          "p95_ns": 7172217,
+          "p99_ns": 7235173,
+          "checksum": "1066298590903813477"
+        },
+        {
+          "profile": "full",
+          "rounds": 51,
+          "median_ns": 7022438,
+          "ci95_lo_ns": 6982564,
+          "ci95_hi_ns": 7039313,
+          "p95_ns": 7151437,
+          "p99_ns": 7218737,
+          "checksum": "1066298590903813477"
+        },
+        {
+          "profile": "thin_pgo",
+          "rounds": 51,
+          "median_ns": 7236016,
+          "ci95_lo_ns": 7198514,
+          "ci95_hi_ns": 7266940,
+          "p95_ns": 7379365,
+          "p99_ns": 7445653,
+          "checksum": "1066298590903813477"
+        },
+        {
+          "profile": "full_pgo",
+          "rounds": 51,
+          "median_ns": 7234707,
+          "ci95_lo_ns": 7215644,
+          "ci95_hi_ns": 7272067,
+          "p95_ns": 7371828,
+          "p99_ns": 7401367,
+          "checksum": "1066298590903813477"
+        }
+      ]
+    },
+    {
+      "key": "kruskal",
+      "parity": "EXACT",
+      "rows": [
+        {
+          "profile": "thin",
+          "rounds": 51,
+          "median_ns": 5168466,
+          "ci95_lo_ns": 5149315,
+          "ci95_hi_ns": 5191069,
+          "p95_ns": 5317266,
+          "p99_ns": 5335492,
+          "checksum": "3211790206003219707"
+        },
+        {
+          "profile": "full",
+          "rounds": 51,
+          "median_ns": 5179192,
+          "ci95_lo_ns": 5158309,
+          "ci95_hi_ns": 5215200,
+          "p95_ns": 5300053,
+          "p99_ns": 5334107,
+          "checksum": "3211790206003219707"
+        },
+        {
+          "profile": "thin_pgo",
+          "rounds": 51,
+          "median_ns": 5038184,
+          "ci95_lo_ns": 5026228,
+          "ci95_hi_ns": 5065511,
+          "p95_ns": 5201609,
+          "p99_ns": 5236955,
+          "checksum": "3211790206003219707"
+        },
+        {
+          "profile": "full_pgo",
+          "rounds": 51,
+          "median_ns": 5064263,
+          "ci95_lo_ns": 5041699,
+          "ci95_hi_ns": 5103635,
+          "p95_ns": 5196206,
+          "p99_ns": 5212782,
+          "checksum": "3211790206003219707"
+        }
+      ]
+    }
+  ]
+}

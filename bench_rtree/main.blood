@@ -1,0 +1,246 @@
+namespace bench_rtree
+
+@derive(Copy, Eq, Show)
+enum Mode {
+    Build,
+    Search,
+    SearchInto,
+    Knn,
+    KnnInto,
+    Packing,
+}
+
+priv fn parse_dist(s: str) -> spatial.Distribution {
+    match s {
+        "uniform" => .Uniform
+        "clustered" => .Clustered
+        "grid" => .Grid
+        "line" => .Line
+        _ => .Uniform
+    }
+}
+
+priv fn parse_mode(s: str) -> Mode {
+    match s {
+        "build" => .Build
+        "search" => .Search
+        "search-into" => .SearchInto
+        "knn" => .Knn
+        "knn-into" => .KnnInto
+        "packing" => .Packing
+        _ => .KnnInto
+    }
+}
+
+priv fn hash_i32_slice(h: u64, xs: [i32], count: u64) -> u64 {
+    let acc: u64 = core.fnv_mix(h, count)
+    for i in 0u64..count {
+        acc = core.fnv_mix(acc, xs[i].to_u32().to_u64())
+    }
+    acc
+}
+
+priv fn hash_i32_sorted(h: u64, xs: [i32], count: u64) -> u64 {
+    let tmp: Vec<i32> = Vec.with_capacity<i32>(count)
+    for i in 0u64..count { tmp.push(xs[i]) }
+    tmp.sort()
+    hash_i32_slice(h, tmp.view_of(), count)
+}
+
+priv fn percentiles_u64(mut vals: Vec<u64>) -> (u64, u64, u64) {
+    vals.sort()
+    let len: u64 = vals.len()
+    let p50: u64 = vals[len / 2u64]
+    let p95: u64 = vals[((len - 1u64) * 95u64) / 100u64]
+    let p99: u64 = vals[((len - 1u64) * 99u64) / 100u64]
+    (p50, p95, p99)
+}
+
+priv fn dist_name(d: spatial.Distribution) -> str {
+    match d {
+        .Uniform => "uniform"
+        .Clustered => "clustered"
+        .Grid => "grid"
+        .Line => "line"
+    }
+}
+
+priv fn mode_name(m: Mode) -> str {
+    match m {
+        .Build => "build"
+        .Search => "search"
+        .SearchInto => "search-into"
+        .Knn => "knn"
+        .KnnInto => "knn-into"
+        .Packing => "packing"
+    }
+}
+
+priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, spatial.InvalidBox } {
+    let args: Vec<str> = std.os.args()
+    let mode: Mode = .KnnInto
+    let dist: spatial.Distribution = .Uniform
+    let n: u64 = 100_000u64
+    let q_count: u64 = 2_048u64
+    let k: u64 = 1u64
+    let reps: u64 = 1u64
+    let half: f64 = 16.0
+    let i: u64 = 0u64
+    while i + 1u64 < args.len() {
+        let flag: str = args[i]
+        let val: str = args[i + 1u64]
+        match flag {
+            "--mode" => mode = parse_mode(val)
+            "--dist" => dist = parse_dist(val)
+            "--n" => n = std.num.parse_u64(val)?
+            "--queries" => q_count = std.num.parse_u64(val)?
+            "--k" => k = std.num.parse_u64(val)?
+            "--reps" => reps = std.num.parse_u64(val)?
+            "--half" => half = std.num.parse_f64(val)?
+            _ => ()
+        }
+        i += 2u64
+    }
+    if reps == 0u64 { reps = 1u64 }
+    let dist_s: str = dist_name(dist)
+    let mode_s: str = mode_name(mode)
+    let boxes: Vec<f64> = spatial.make_boxes_f64(n, dist, spatial.DATA_SEED)
+    let bv: [f64] = boxes.view_of()
+
+    if mode is .Packing {
+        let tree = spatial.FlatRTree.build_from_flat(bv, n, spatial.DEFAULT_NODE_SIZE)?
+        let probes: Vec<f64> = spatial.make_queries_f64(bv, q_count, spatial.QUERY_SEED)
+        let pv: [f64] = probes.view_of()
+        let packed: Vec<f64> = tree.boxes_packed()
+        let packed_v: [f64] = packed.view_of()
+        let c1: f64 = spatial.mean_candidate_groups(packed_v, n, spatial.DEFAULT_NODE_SIZE, pv, 1u64)
+        let c100: f64 = spatial.mean_candidate_groups(packed_v, n, spatial.DEFAULT_NODE_SIZE, pv, 100u64)
+        std.sys.Stdio.write_out("{\"lang\":\"blood\",\"mode\":\"packing\",\"dist\":\"$dist_s\",\"n\":$n,\"probes\":$q_count,\"cand_k1\":$c1,\"cand_k100\":$c100}\n")?
+        return
+    }
+
+    if mode is .Build {
+        let samples: Vec<u64> = Vec.with_capacity<u64>(reps)
+        let w = spatial.FlatRTree.build_from_flat(bv, n, spatial.DEFAULT_NODE_SIZE)?
+        let checksum: u64 = hash_i32_slice(0xcbf29ce484222325u64, w.indices_view(), n)
+        let alloc_before: u64 = std.perf.heap_allocs()
+        let copy_before: u64 = std.perf.buffer_copies()
+        let sink: u64 = 0u64
+        for _ in 0u64..reps {
+            let t0: u64 = std.perf.now_ns()
+            let t = spatial.FlatRTree.build_from_flat(bv, n, spatial.DEFAULT_NODE_SIZE)?
+            let t1: u64 = std.perf.now_ns()
+            samples.push(t1 - t0)
+            sink = core.fnv_mix(sink, t.indices_view()[n / 2u64].to_u32().to_u64())
+        }
+        let alloc_delta: u64 = std.perf.heap_allocs() - alloc_before
+        let copy_delta: u64 = std.perf.buffer_copies() - copy_before
+        let (p50, p95, p99) = percentiles_u64(mut samples)
+        std.sys.Stdio.write_out("{\"lang\":\"blood\",\"mode\":\"build\",\"dist\":\"$dist_s\",\"n\":$n,\"reps\":$reps,\"median_ns\":$p50,\"p95_ns\":$p95,\"p99_ns\":$p99,\"allocs\":$alloc_delta,\"copies\":$copy_delta,\"checksum\":$checksum,\"sink\":$sink}\n")?
+        return
+    }
+
+    let tree = spatial.FlatRTree.build_from_flat(bv, n, spatial.DEFAULT_NODE_SIZE)?
+    let samples: Vec<u64> = Vec.with_capacity<u64>(reps)
+    let checksum: u64 = 0xcbf29ce484222325u64
+    let sink: u64 = 0u64
+    let alloc_delta: u64 = 0u64
+    let copy_delta: u64 = 0u64
+
+    if mode is .Search || mode is .SearchInto {
+        let rq: Vec<f64> = spatial.make_range_queries_f64(bv, q_count, half, spatial.QUERY_SEED)
+        let rqv: [f64] = rq.view_of()
+        let out_buf: Vec<i32> = Vec.filled<i32>(n, 0i32)
+        let out_v: [i32] = out_buf.view_of_mut()
+        // Untimed full-slice parity pass across every query output ID
+        for qi in 0u64..q_count {
+            let p: u64 = qi * 4u64
+            if mode is .SearchInto {
+                let c: u64 = tree.search_into(rqv[p], rqv[p + 1u64], rqv[p + 2u64], rqv[p + 3u64], mut out_v)
+                checksum = hash_i32_sorted(checksum, out_v, c)
+            } else {
+                let hits: Vec<i32> = tree.search(rqv[p], rqv[p + 1u64], rqv[p + 2u64], rqv[p + 3u64])
+                checksum = hash_i32_sorted(checksum, hits.view_of(), hits.len())
+            }
+        }
+        let ab: u64 = std.perf.heap_allocs()
+        let cb: u64 = std.perf.buffer_copies()
+        for _ in 0u64..reps {
+            let h: u64 = 0xcbf29ce484222325u64
+            let t0: u64 = std.perf.now_ns()
+            for qi in 0u64..q_count {
+                let p: u64 = qi * 4u64
+                if mode is .SearchInto {
+                    let c: u64 = tree.search_into(rqv[p], rqv[p + 1u64], rqv[p + 2u64], rqv[p + 3u64], mut out_v)
+                    h = core.fnv_mix(h, c)
+                } else {
+                    let hits: Vec<i32> = tree.search(rqv[p], rqv[p + 1u64], rqv[p + 2u64], rqv[p + 3u64])
+                    h = core.fnv_mix(h, hits.len())
+                }
+            }
+            let t1: u64 = std.perf.now_ns()
+            samples.push(t1 - t0)
+            sink = h
+        }
+        alloc_delta = std.perf.heap_allocs() - ab
+        copy_delta = std.perf.buffer_copies() - cb
+    } else {
+        let probes: Vec<f64> = spatial.make_queries_f64(bv, q_count, spatial.QUERY_SEED)
+        let pv: [f64] = probes.view_of()
+        let out_buf: Vec<i32> = Vec.filled<i32>(k, 0i32)
+        let out_kv: [i32] = out_buf.view_of_mut()
+        // Untimed full-slice parity pass across every returned kNN ID
+        for qi in 0u64..q_count {
+            let qx: f64 = pv[qi * 2u64]
+            let qy: f64 = pv[qi * 2u64 + 1u64]
+            if mode is .KnnInto {
+                let c: u64 = tree.neighbors_into(qx, qy, std.f64.INFINITY, mut out_kv)
+                checksum = hash_i32_slice(checksum, out_kv, c)
+            } else {
+                let hits: Vec<i32> = tree.neighbors(qx, qy, k, std.f64.INFINITY)
+                checksum = hash_i32_slice(checksum, hits.view_of(), hits.len())
+            }
+        }
+        let ab: u64 = std.perf.heap_allocs()
+        let cb: u64 = std.perf.buffer_copies()
+        for _ in 0u64..reps {
+            let h: u64 = 0xcbf29ce484222325u64
+            let t0: u64 = std.perf.now_ns()
+            for qi in 0u64..q_count {
+                let qx: f64 = pv[qi * 2u64]
+                let qy: f64 = pv[qi * 2u64 + 1u64]
+                if mode is .KnnInto {
+                    let c: u64 = tree.neighbors_into(qx, qy, std.f64.INFINITY, mut out_kv)
+                    h = core.fnv_mix(h, c)
+                    if c > 0u64 { h = core.fnv_mix(h, out_kv[0u64].to_u32().to_u64()) }
+                } else {
+                    let hits: Vec<i32> = tree.neighbors(qx, qy, k, std.f64.INFINITY)
+                    let c: u64 = hits.len()
+                    h = core.fnv_mix(h, c)
+                    if c > 0u64 { h = core.fnv_mix(h, hits[0u64].to_u32().to_u64()) }
+                }
+            }
+            let t1: u64 = std.perf.now_ns()
+            samples.push(t1 - t0)
+            sink = h
+        }
+        alloc_delta = std.perf.heap_allocs() - ab
+        copy_delta = std.perf.buffer_copies() - cb
+    }
+    let (p50, p95, p99) = percentiles_u64(mut samples)
+    std.sys.Stdio.write_out("{\"lang\":\"blood\",\"mode\":\"$mode_s\",\"dist\":\"$dist_s\",\"n\":$n,\"k\":$k,\"queries\":$q_count,\"reps\":$reps,\"median_ns\":$p50,\"p95_ns\":$p95,\"p99_ns\":$p99,\"allocs\":$alloc_delta,\"copies\":$copy_delta,\"checksum\":$checksum,\"sink\":$sink}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio } {
+        try {
+            run_cli()?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bench_rtree: io error"); 1u8 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("bench_rtree: malformed number"); 1u8 }
+            std.Overflow { .. } => { std.sys.Stdio.eprintln("bench_rtree: numeric overflow"); 1u8 }
+            spatial.InvalidBox { .. } => { std.sys.Stdio.eprintln("bench_rtree: invalid box"); 1u8 }
+        }
+    }
+}

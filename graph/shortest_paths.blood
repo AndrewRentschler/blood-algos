@@ -1,0 +1,458 @@
+// Kernel: shortest_paths combines an addressable 65-bucket RadixHeap64 Dijkstra with 256-bucket MSB Filter-Kruskal + early exit.
+// Reference: verify_suite/algo_verify_tests.blood#bellman_ford_dist
+// Test: verify_suite/algo_verify_tests.blood#verify.compare: Dijkstra (+parent), Tarjan SCC (+topo), Kruskal (signed weights vs Prim), UnionFind
+namespace graph
+
+pub struct DijkstraResult {
+    pub dist: Vec<f64>
+    pub parent: Vec<i32>
+}
+
+pub struct KruskalResult {
+    pub edge_indices: Vec<u32>
+    pub total_weight: f64
+    pub components: u64
+}
+
+pub struct TopoResult {
+    pub order: Vec<i32>
+    pub is_dag: bool
+}
+
+priv const RH64_BUCKETS: u64 = 65u64
+priv const RH64_NONE: i32 = -1i32
+priv const RH64_UNSEEN: u8 = 255u8
+priv const RH64_SETTLED: u8 = 254u8
+
+@inline @overflow(wrap)
+priv fn f64_pos_bits(d: f64) -> u64 {
+    if d == 0.0 { 0u64 } else { std.f64.to_bits(d) }
+}
+
+@inline @overflow(wrap)
+priv fn bucket_for64(key: u64, last_min: u64) -> u64 {
+    64u64 - std.u64.leading_zeros(key ^ last_min)
+}
+
+/// Reusable zero-alloc weighted Dijkstra runner over CSR directed graphs (`offsets`, `targets`, `weights`).
+/// Uses a vertex-indexed addressable doubly-linked 65-bucket `RadixHeap64` keyed by `std.f64.to_bits(d)`,
+/// eliminating duplicate heap pushes and `O(log_4 V)` sifts with `O(1)` decrease-key.
+/// Requires finite non-negative edge weights whose reachable path totals fit in finite `f64` (`<= f64::MAX`).
+pub struct DijkstraRunner {
+    priv heads: Vec<i32>
+    priv prev: Vec<i32>
+    priv next: Vec<i32>
+    priv bucket: Vec<u8>
+    priv keys: Vec<u64>
+    priv count: u64
+    priv min_key: u64
+    priv mask_lo: u64
+    priv mask_hi: u8
+}
+
+pub fn DijkstraRunner.new(node_count: u64) -> DijkstraRunner {
+    DijkstraRunner {
+        heads: Vec.filled<i32>(RH64_BUCKETS, RH64_NONE),
+        prev: Vec.filled<i32>(node_count, RH64_NONE),
+        next: Vec.filled<i32>(node_count, RH64_NONE),
+        bucket: Vec.filled<u8>(node_count, RH64_UNSEEN),
+        keys: Vec.filled<u64>(node_count, 0u64),
+        count: 0u64,
+        min_key: 0u64,
+        mask_lo: 0u64,
+        mask_hi: 0u8,
+    }
+}
+
+pub fn DijkstraRunner.run_into(
+    mut r: DijkstraRunner,
+    node_count: u64,
+    offsets: [u32],
+    targets: [u32],
+    weights: [f64],
+    source: u64,
+    target: i64,
+    mut dist: [f64],
+    mut parent: [i32],
+)
+    fails { GraphError }
+{
+    dijkstra_run_into_m(mut r, node_count, offsets, targets, weights, source, target, mut dist, mut parent, 0u8)?
+}
+
+/// Package-private Dijkstra entry for real mutation testing (`0u8` = production, `1u8` = skip negative-weight rejection).
+@overflow(wrap)
+priv fn dijkstra_run_into_m(
+    mut r: DijkstraRunner,
+    node_count: u64,
+    offsets: [u32],
+    targets: [u32],
+    weights: [f64],
+    source: u64,
+    target: i64,
+    mut dist: [f64],
+    mut parent: [i32],
+    mut_mode: u8,
+)
+    fails { GraphError }
+{
+    validate_csr(node_count, offsets, targets)?
+    let e_len: u64 = targets.len
+    if node_count > r.bucket.len() || dist.len < node_count || parent.len < node_count || weights.len < e_len || offsets.len <= node_count { fail GraphError {} }
+    let heads: [i32] = r.heads.view_of_mut()
+    let prev: [i32] = r.prev.view_of_mut()
+    let next: [i32] = r.next.view_of_mut()
+    let bkt: [u8] = r.bucket.view_of_mut()
+    let keys: [u64] = r.keys.view_of_mut()
+    if heads.len < RH64_BUCKETS || prev.len < node_count || next.len < node_count || bkt.len < node_count || keys.len < node_count { fail GraphError {} }
+    for i in 0u64..RH64_BUCKETS { heads[i] = RH64_NONE }
+    for i in 0u64..node_count {
+        dist[i] = std.f64.INFINITY
+        parent[i] = -1i32
+        bkt[i] = RH64_UNSEEN
+    }
+    let count: u64 = 0u64
+    let min_key: u64 = 0u64
+    let mask_lo: u64 = 0u64
+    let mask_hi: u8 = 0u8
+    if source >= node_count { return }
+    dist[source] = 0.0
+    keys[source] = 0u64
+    prev[source] = RH64_NONE
+    next[source] = RH64_NONE
+    heads[0u64] = source.to_i32()
+    bkt[source] = 0u8
+    mask_lo = 1u64
+    count = 1u64
+
+    while count > 0u64 {
+        if heads[0u64] == RH64_NONE {
+            let b: u64 = if mask_lo != 0u64 { std.u64.trailing_zeros(mask_lo) } else { 64u64 }
+            if b >= RH64_BUCKETS { break }
+            let head: i32 = heads[b]
+            heads[b] = RH64_NONE
+            if b < 64u64 {
+                mask_lo = mask_lo & (0xffff_ffff_ffff_ffffu64 ^ (1u64 << b))
+            } else {
+                mask_hi = 0u8
+            }
+            let scan: i32 = head
+            let scan_min: u64 = 0xffff_ffff_ffff_ffffu64
+            while scan != RH64_NONE {
+                let si: u64 = scan.to_u64()
+                if si >= node_count { break }
+                let sk: u64 = keys[si]
+                if sk < scan_min { scan_min = sk }
+                scan = next[si]
+            }
+            min_key = scan_min
+            let cur: i32 = head
+            while cur != RH64_NONE {
+                let ci: u64 = cur.to_u64()
+                if ci >= node_count { break }
+                let nxt: i32 = next[ci]
+                let dst_b: u64 = bucket_for64(keys[ci], scan_min)
+                if dst_b >= RH64_BUCKETS { cur = nxt; continue }
+                let old_h: i32 = heads[dst_b]
+                prev[ci] = RH64_NONE
+                next[ci] = old_h
+                if old_h != RH64_NONE {
+                    let oh: u64 = old_h.to_u64()
+                    if oh < node_count { prev[oh] = cur }
+                }
+                heads[dst_b] = cur
+                bkt[ci] = dst_b.to_u8()
+                if dst_b < 64u64 { mask_lo = mask_lo | (1u64 << dst_b) } else { mask_hi = 1u8 }
+                cur = nxt
+            }
+        }
+        let u_i: i32 = heads[0u64]
+        let u: u64 = u_i.to_u64()
+        if u >= node_count { break }
+        let u_nxt: i32 = next[u]
+        heads[0u64] = u_nxt
+        if u_nxt != RH64_NONE {
+            let un: u64 = u_nxt.to_u64()
+            if un < node_count { prev[un] = RH64_NONE }
+        } else {
+            mask_lo = mask_lo & 0xffff_ffff_ffff_fffeu64
+        }
+        bkt[u] = RH64_SETTLED
+        count -= 1u64
+        if target >= 0i64 && u == target.to_u64() { break }
+        let start_e: u64 = offsets[u].to_u64()
+        let raw_end_e: u64 = offsets[u + 1u64].to_u64()
+        let end_e: u64 = if raw_end_e < e_len { raw_end_e } else { e_len }
+        let du: f64 = dist[u]
+        for e in start_e..end_e {
+            let v: u64 = targets[e].to_u64()
+            if v >= node_count { continue }
+            let w: f64 = weights[e]
+            if !std.f64.is_finite(w) || (mut_mode != 1u8 && w < 0.0) { fail GraphError {} }
+            let vb: u8 = bkt[v]
+            if vb == RH64_SETTLED { continue }
+            let nxt_d: f64 = du + w
+            if nxt_d < dist[v] {
+                dist[v] = nxt_d
+                parent[v] = u_i
+                let nk: u64 = f64_pos_bits(nxt_d)
+                keys[v] = nk
+                if vb != RH64_UNSEEN {
+                    let pv: i32 = prev[v]
+                    let nv: i32 = next[v]
+                    if pv != RH64_NONE {
+                        let pvu: u64 = pv.to_u64()
+                        if pvu < node_count { next[pvu] = nv }
+                    } else if vb.to_u64() < RH64_BUCKETS {
+                        heads[vb.to_u64()] = nv
+                    }
+                    if nv != RH64_NONE {
+                        let nvu: u64 = nv.to_u64()
+                        if nvu < node_count { prev[nvu] = pv }
+                    }
+                    if pv == RH64_NONE && nv == RH64_NONE {
+                        if vb < 64u8 { mask_lo = mask_lo & (0xffff_ffff_ffff_ffffu64 ^ (1u64 << vb.to_u64())) } else { mask_hi = 0u8 }
+                    }
+                } else {
+                    count += 1u64
+                }
+                let db: u64 = bucket_for64(nk, min_key)
+                if db >= RH64_BUCKETS { continue }
+                let old_h: i32 = heads[db]
+                prev[v] = RH64_NONE
+                next[v] = old_h
+                if old_h != RH64_NONE {
+                    let oh: u64 = old_h.to_u64()
+                    if oh < node_count { prev[oh] = v.to_i32() }
+                }
+                heads[db] = v.to_i32()
+                bkt[v] = db.to_u8()
+                if db < 64u64 { mask_lo = mask_lo | (1u64 << db) } else { mask_hi = 1u8 }
+            } else if !std.f64.is_finite(nxt_d) {
+                fail GraphError {}
+            }
+        }
+    }
+    r.count = count
+    r.min_key = min_key
+    r.mask_lo = mask_lo
+    r.mask_hi = mask_hi
+}
+
+pub fn dijkstra_csr(node_count: u64, offsets: [u32], targets: [u32], weights: [f64], source: u64, target: i64) -> DijkstraResult
+    fails { GraphError }
+{
+    let dist: Vec<f64> = Vec.filled<f64>(node_count, std.f64.INFINITY)
+    let parent: Vec<i32> = Vec.filled<i32>(node_count, -1i32)
+    let runner = DijkstraRunner.new(node_count)
+    runner.run_into(node_count, offsets, targets, weights, source, target, mut dist.view_of_mut(), mut parent.view_of_mut())?
+    DijkstraResult { dist, parent }
+}
+
+/// Exact Kruskal MST reusing `core.radix_sort_f64_perm` and `graph.UnionFind`.
+/// Accepts all finite edge weights (including zero and negative); skips self-loops, non-finite weights, and OOB endpoints.
+pub fn kruskal_mst(node_count: u64, sources: [u32], targets: [u32], weights: [f64]) -> KruskalResult fails { GraphError } {
+    kruskal_mst_m(node_count, sources, targets, weights, 0u8)?
+}
+
+/// Package-private Kruskal entry for real mutation testing (`0u8` = production, `1u8` = drop `w <= 0.0`).
+/// Uses range-shifted 256-bucket MSB Filter-Kruskal with early exit when `uf.count() == 1`.
+@overflow(wrap)
+priv fn kruskal_mst_m(node_count: u64, sources: [u32], targets: [u32], weights: [f64], mut_mode: u8) -> KruskalResult fails { GraphError } {
+    if node_count > 0x7fff_ffffu64 || sources.len > 0x7fff_ffffu64 || sources.len != targets.len || sources.len != weights.len { fail GraphError {} }
+    let m: u64 = sources.len
+    if node_count <= 1u64 || m == 0u64 {
+        return KruskalResult { edge_indices: Vec.new<u32>(), total_weight: 0.0, components: node_count }
+    }
+    let uf = UnionFind.new(node_count)
+    let chosen: Vec<u32> = Vec.with_capacity<u32>(node_count)
+    let total_w: f64 = 0.0
+    // Pass 1: filter valid edges, compute sortable high32 range [min_hi, max_hi]
+    let hi_all: Vec<u32> = Vec.with_capacity<u32>(m)
+    let c_idx: Vec<u32> = Vec.with_capacity<u32>(m)
+    let min_hi: u32 = 0xffff_ffffu32
+    let max_hi: u32 = 0u32
+    for e in 0u64..m {
+        let s: u64 = sources[e].to_u64()
+        let t: u64 = targets[e].to_u64()
+        let w: f64 = weights[e]
+        let w_ok: bool = if mut_mode == 1u8 { w > 0.0 && std.f64.is_finite(w) } else { std.f64.is_finite(w) }
+        if s != t && s < node_count && t < node_count && w_ok {
+            let h: u32 = core.f64_to_sortable_hi32(w)
+            if h < min_hi { min_hi = h }
+            if h > max_hi { max_hi = h }
+            hi_all.push(h)
+            c_idx.push(e.to_u32())
+        }
+    }
+    let count: u64 = c_idx.len()
+    if count == 0u64 {
+        return KruskalResult { edge_indices: chosen, total_weight: 0.0, components: uf.count() }
+    }
+    let span: u32 = max_hi - min_hi
+    if count <= 64u64 || span == 0u32 {
+        let civ: [u32] = c_idx.view_of()
+        if civ.len < count { fail GraphError {} }
+        let w_buf: Vec<f64> = Vec.with_capacity<f64>(count)
+        for i in 0u64..count {
+            let orig_e: u64 = civ[i].to_u64()
+            if orig_e < m { w_buf.push(weights[orig_e]) }
+        }
+        let order: Vec<i32> = core.radix_sort_f64_perm(w_buf.view_of(), count)
+        let ov: [i32] = order.view_of()
+        if ov.len < count { fail GraphError {} }
+        for i in 0u64..count {
+            if uf.count() <= 1u64 { break }
+            let oi: u64 = ov[i].to_u64()
+            if oi >= count { continue }
+            let orig_e: u64 = civ[oi].to_u64()
+            if orig_e < m && uf.union(sources[orig_e].to_u64(), targets[orig_e].to_u64()) {
+                chosen.push(orig_e.to_u32())
+                total_w += weights[orig_e]
+            }
+        }
+        return KruskalResult { edge_indices: chosen, total_weight: total_w, components: uf.count() }
+    }
+    // Range-adaptive shift into 0..=255 monotone buckets (zero division)
+    let sh: u32 = if span < 256u32 { 0u32 } else { 24u32 - std.u32.leading_zeros(span) }
+    let max_b: u64 = ((max_hi - min_hi) >> sh).to_u64()
+    let num_b: u64 = max_b + 1u64
+    let counts: Vec<u32> = Vec.filled<u32>(num_b, 0u32)
+    let starts: Vec<u32> = Vec.filled<u32>(num_b, 0u32)
+    let ends: Vec<u32> = Vec.filled<u32>(num_b, 0u32)
+    let hv: [u32] = hi_all.view_of()
+    let civ: [u32] = c_idx.view_of()
+    let cv: [u32] = counts.view_of_mut()
+    let sv: [u32] = starts.view_of_mut()
+    let ev: [u32] = ends.view_of_mut()
+    let bucketed: Vec<u32> = Vec.filled<u32>(count, 0u32)
+    let bkv: [u32] = bucketed.view_of_mut()
+    if hv.len < count || civ.len < count || bkv.len < count || cv.len < num_b || sv.len < num_b || ev.len < num_b {
+        fail GraphError {}
+    }
+    for i in 0u64..count {
+        let b: u64 = ((hv[i] - min_hi) >> sh).to_u64()
+        if b < num_b { cv[b] += 1u32 }
+    }
+    let off: u32 = 0u32
+    for b in 0u64..num_b {
+        let c: u32 = cv[b]
+        sv[b] = off; cv[b] = off; off += c; ev[b] = off
+    }
+    for i in 0u64..count {
+        let b: u64 = ((hv[i] - min_hi) >> sh).to_u64()
+        if b < num_b {
+            let pos: u64 = cv[b].to_u64()
+            cv[b] += 1u32
+            if pos < count { bkv[pos] = civ[i] }
+        }
+    }
+    // Filter-Kruskal: process buckets lightest-first; skip already-connected edges before sorting; stop once 1 component remains.
+    let f_e: Vec<u32> = Vec.with_capacity<u32>(count / 4u64 + 64u64)
+    let f_w: Vec<f64> = Vec.with_capacity<f64>(count / 4u64 + 64u64)
+    for b in 0u64..num_b {
+        if uf.count() <= 1u64 { break }
+        let lo: u64 = sv[b].to_u64()
+        let raw_hi: u64 = ev[b].to_u64()
+        let hi: u64 = if raw_hi <= count { raw_hi } else { count }
+        if lo >= hi { continue }
+        f_e.clear()
+        f_w.clear()
+        let first_w: f64 = 0.0
+        let all_eq: bool = true
+        for p in lo..hi {
+            let orig_e: u64 = bkv[p].to_u64()
+            if orig_e >= m { continue }
+            if uf.find(sources[orig_e].to_u64()) != uf.find(targets[orig_e].to_u64()) {
+                let ew: f64 = weights[orig_e]
+                if f_e.len() == 0u64 { first_w = ew } else if ew != first_w { all_eq = false }
+                f_e.push(orig_e.to_u32())
+                f_w.push(ew)
+            }
+        }
+        let fn_len: u64 = f_e.len()
+        if fn_len == 0u64 { continue }
+        let fev: [u32] = f_e.view_of()
+        let fwv: [f64] = f_w.view_of()
+        if fev.len < fn_len || fwv.len < fn_len { fail GraphError {} }
+        if all_eq {
+            for i in 0u64..fn_len {
+                if uf.count() <= 1u64 { break }
+                let orig_e: u64 = fev[i].to_u64()
+                if orig_e < m && uf.union(sources[orig_e].to_u64(), targets[orig_e].to_u64()) {
+                    chosen.push(orig_e.to_u32())
+                    total_w += fwv[i]
+                }
+            }
+            continue
+        }
+        let ord: Vec<i32> = core.radix_sort_f64_perm(fwv, fn_len)
+        let ov: [i32] = ord.view_of()
+        if ov.len < fn_len { fail GraphError {} }
+        for i in 0u64..fn_len {
+            if uf.count() <= 1u64 { break }
+            let k: u64 = ov[i].to_u64()
+            if k >= fn_len { continue }
+            let orig_e: u64 = fev[k].to_u64()
+            if orig_e < m && uf.union(sources[orig_e].to_u64(), targets[orig_e].to_u64()) {
+                chosen.push(orig_e.to_u32())
+                total_w += fwv[k]
+            }
+        }
+    }
+    KruskalResult { edge_indices: chosen, total_weight: total_w, components: uf.count() }
+}
+
+/// Exact O(V + E) Kahn topological sort over CSR directed graph.
+@overflow(wrap)
+pub fn topological_sort_csr(node_count: u64, offsets: [u32], targets: [u32]) -> TopoResult
+    fails { GraphError }
+{
+    validate_csr(node_count, offsets, targets)?
+    if offsets.len <= node_count || targets.len > 0x7fff_ffffu64 { fail GraphError {} }
+    let in_deg: Vec<u32> = Vec.filled<u32>(node_count, 0u32)
+    let id_v: [u32] = in_deg.view_of_mut()
+    let queue: Vec<i32> = Vec.filled<i32>(node_count, 0i32)
+    let q_v: [i32] = queue.view_of_mut()
+    if id_v.len < node_count || q_v.len < node_count { fail GraphError {} }
+    for u in 0u64..node_count {
+        let s: u64 = offsets[u].to_u64()
+        let e_end: u64 = offsets[u + 1u64].to_u64()
+        let lim: u64 = if e_end < targets.len { e_end } else { targets.len }
+        for e in s..lim {
+            let v: u64 = targets[e].to_u64()
+            if v < node_count { id_v[v] = id_v[v] + 1u32 }
+        }
+    }
+    let tail: u64 = 0u64
+    for i in 0u64..node_count {
+        if id_v[i] == 0u32 && tail < node_count {
+            q_v[tail] = i.to_i32()
+            tail += 1u64
+        }
+    }
+    let order: Vec<i32> = Vec.with_capacity<i32>(node_count)
+    let head: u64 = 0u64
+    while head < tail && head < node_count {
+        let u: u64 = q_v[head].to_u64()
+        head += 1u64
+        if u >= node_count { continue }
+        order.push(u.to_i32())
+        let s: u64 = offsets[u].to_u64()
+        let e_end: u64 = offsets[u + 1u64].to_u64()
+        let lim: u64 = if e_end < targets.len { e_end } else { targets.len }
+        for e in s..lim {
+            let v: u64 = targets[e].to_u64()
+            if v < node_count {
+                let nxt: u32 = id_v[v] - 1u32
+                id_v[v] = nxt
+                if nxt == 0u32 && tail < node_count {
+                    q_v[tail] = v.to_i32()
+                    tail += 1u64
+                }
+            }
+        }
+    }
+    let is_dag: bool = order.len() == node_count
+    TopoResult { order, is_dag }
+}

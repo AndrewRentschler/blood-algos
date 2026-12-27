@@ -1,0 +1,205 @@
+// Kernel: LSD 8-bit/11-bit/f64-sortable radix permutations skip constant passes and co-permute key/index pairs.
+// Reference: graph/graph_tests.blood#core.radix_sort_f64_perm handles negative floats, -0.0, ties, and N=200
+// Test: verify_suite/algo_verify_tests.blood#verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f64_perm
+namespace core
+
+/// Single-histogram O(n) LSD radix sort returning the sorted permutation of indices `0..count`.
+/// Uses 11/11/10-bit passes for `u32`, 8/8-bit passes for `u16`, and order-preserving IEEE-754 bit flips for `f64`.
+@overflow(wrap)
+pub fn radix_sort_u16_perm(keys: [u16], count: u64) -> Vec<i32>
+    requires keys.len >= count && count <= 0x7fff_ffffu64
+{
+    if count <= 1u64 {
+        let out: Vec<i32> = Vec.with_capacity<i32>(count)
+        for i in 0u64..count { out.push(i.to_i32()) }
+        return out
+    }
+    let counts: Vec<u32> = Vec.filled<u32>(512u64, 0u32)
+    let cv: [u32] = counts.slice_mut(0u64, 512u64)
+    for i in 0u64..count {
+        let k: u64 = keys[i].to_u64()
+        let b0: u64 = k & 255u64
+        let b1: u64 = 256u64 + (k >> 8u64)
+        cv[b0] = cv[b0] + 1u32
+        cv[b1] = cv[b1] + 1u32
+    }
+    let s0: u32 = 0u32
+    let s1: u32 = 0u32
+    for i in 0u64..256u64 {
+        let c0: u32 = cv[i]
+        cv[i] = s0
+        s0 += c0
+        let c1: u32 = cv[256u64 + i]
+        cv[256u64 + i] = s1
+        s1 += c1
+    }
+    let buf_a: Vec<i32> = Vec.filled<i32>(count, 0i32)
+    let buf_b: Vec<i32> = Vec.filled<i32>(count, 0i32)
+    let av: [i32] = buf_a.slice_mut(0u64, count)
+    let bv: [i32] = buf_b.slice_mut(0u64, count)
+    for i in 0u64..count {
+        let b: u64 = keys[i].to_u64() & 255u64
+        let pos: u64 = cv[b].to_u64()
+        cv[b] = cv[b] + 1u32
+        if pos < count { av[pos] = i.to_i32() }
+    }
+    for i in 0u64..count {
+        let id: i32 = av[i]
+        let idu: u64 = id.to_u64()
+        if idu < count {
+            let b: u64 = 256u64 + (keys[idu].to_u64() >> 8u64)
+            let pos: u64 = cv[b].to_u64()
+            cv[b] = cv[b] + 1u32
+            if pos < count { bv[pos] = id }
+        }
+    }
+    buf_b
+}
+
+@overflow(wrap)
+pub fn radix_sort_u32_perm(keys: [u32], count: u64) -> Vec<i32>
+    requires keys.len >= count && count <= 0x7fff_ffffu64
+{
+    if count <= 1u64 {
+        let out: Vec<i32> = Vec.with_capacity<i32>(count)
+        for i in 0u64..count { out.push(i.to_i32()) }
+        return out
+    }
+    let counts: Vec<u32> = Vec.filled<u32>(5120u64, 0u32)
+    let c_v: [u32] = counts.view_of_mut()
+    for i in 0u64..count {
+        let k: u64 = keys[i].to_u64()
+        let b0: u64 = k & 2047u64
+        let b1: u64 = 2048u64 + ((k >> 11u64) & 2047u64)
+        let b2: u64 = 4096u64 + (k >> 22u64)
+        c_v[b0] = c_v[b0] + 1u32
+        c_v[b1] = c_v[b1] + 1u32
+        c_v[b2] = c_v[b2] + 1u32
+    }
+    let s0: u32 = 0u32
+    let s1: u32 = 0u32
+    let s2: u32 = 0u32
+    for i in 0u64..2048u64 {
+        let c0: u32 = c_v[i]
+        c_v[i] = s0
+        s0 += c0
+        let c1: u32 = c_v[2048u64 + i]
+        c_v[2048u64 + i] = s1
+        s1 += c1
+        if i < 1024u64 {
+            let c2: u32 = c_v[4096u64 + i]
+            c_v[4096u64 + i] = s2
+            s2 += c2
+        }
+    }
+    let buf_a: Vec<i32> = Vec.filled<i32>(count, 0i32)
+    let buf_b: Vec<i32> = Vec.filled<i32>(count, 0i32)
+    let a_v: [i32] = buf_a.view_of_mut()
+    let b_v: [i32] = buf_b.view_of_mut()
+    for i in 0u64..count {
+        let b: u64 = keys[i].to_u64() & 2047u64
+        let pos: u64 = c_v[b].to_u64()
+        c_v[b] = (pos + 1u64).to_u32()
+        a_v[pos] = i.to_i32()
+    }
+    for i in 0u64..count {
+        let id: i32 = a_v[i]
+        let b: u64 = 2048u64 + ((keys[id.to_u64()].to_u64() >> 11u64) & 2047u64)
+        let pos: u64 = c_v[b].to_u64()
+        c_v[b] = (pos + 1u64).to_u32()
+        b_v[pos] = id
+    }
+    for i in 0u64..count {
+        let id: i32 = b_v[i]
+        let b: u64 = 4096u64 + (keys[id.to_u64()].to_u64() >> 22u64)
+        let pos: u64 = c_v[b].to_u64()
+        c_v[b] = (pos + 1u64).to_u32()
+        a_v[pos] = id
+    }
+    buf_a
+}
+
+@inline @overflow(wrap)
+priv fn f64_to_sortable_u64(v: f64) -> u64 {
+    let bits: u64 = if v == 0.0 { 0u64 } else { std.f64.to_bits(v) }
+    let mask: u64 = if (bits >> 63u64) != 0u64 { 0xffff_ffff_ffff_ffffu64 } else { 0x8000_0000_0000_0000u64 }
+    bits ^ mask
+}
+
+@inline @overflow(wrap)
+pub fn f64_to_sortable_hi32(v: f64) -> u32 {
+    (f64_to_sortable_u64(v) >> 32u64).to_u32()
+}
+
+/// Exact O(n) IEEE-754 `f64` LSD radix sort returning an ascending index permutation.
+/// Sorts stably in total bit-flipped IEEE order (`-0.0 == +0.0`, NaNs ordered consistently across all `count`).
+@overflow(wrap)
+pub fn radix_sort_f64_perm(values: [f64], count: u64) -> Vec<i32>
+    requires values.len >= count && count <= 0x7fff_ffffu64
+{
+    if count <= 1u64 {
+        let out: Vec<i32> = Vec.with_capacity<i32>(count)
+        for i in 0u64..count { out.push(i.to_i32()) }
+        return out
+    }
+    if count <= 64u64 {
+        let order: Vec<i32> = Vec.with_capacity<i32>(count)
+        for i in 0u64..count { order.push(i.to_i32()) }
+        let ov: [i32] = order.view_of_mut()
+        for i in 1u64..count {
+            let id: i32 = ov[i]
+            let key: u64 = f64_to_sortable_u64(values[id.to_u64()])
+            let j: u64 = i
+            while j > 0u64 && f64_to_sortable_u64(values[ov[j - 1u64].to_u64()]) > key {
+                ov[j] = ov[j - 1u64]
+                j -= 1u64
+            }
+            ov[j] = id
+        }
+        return order
+    }
+    let hi_keys: Vec<u32> = Vec.filled<u32>(count, 0u32)
+    let hv: [u32] = hi_keys.view_of_mut()
+    for i in 0u64..count {
+        hv[i] = f64_to_sortable_hi32(values[i])
+    }
+    let order: Vec<i32> = radix_sort_u32_perm(hi_keys.view_of(), count)
+    let ov: [i32] = order.view_of_mut()
+    let hi_v: [u32] = hi_keys.view_of()
+    let i: u64 = 0u64
+    while i < count {
+        let run_hi: u32 = hi_v[ov[i].to_u64()]
+        let j: u64 = i + 1u64
+        while j < count && hi_v[ov[j].to_u64()] == run_hi { j += 1u64 }
+        let run_len: u64 = j - i
+        if run_len > 64u64 {
+            let lo_keys: Vec<u32> = Vec.filled<u32>(run_len, 0u32)
+            let lkv: [u32] = lo_keys.slice_mut(0u64, run_len)
+            let orig_ids: Vec<i32> = Vec.filled<i32>(run_len, 0i32)
+            let oiv: [i32] = orig_ids.slice_mut(0u64, run_len)
+            for k in 0u64..run_len {
+                let id: i32 = ov[i + k]
+                oiv[k] = id
+                lkv[k] = (f64_to_sortable_u64(values[id.to_u64()]) & 0xffff_ffffu64).to_u32()
+            }
+            let sub_ord: Vec<i32> = radix_sort_u32_perm(lo_keys.view_of(), run_len)
+            let sov: [i32] = sub_ord.view_of()
+            for k in 0u64..run_len {
+                ov[i + k] = oiv[sov[k].to_u64()]
+            }
+        } else if run_len > 1u64 {
+            for p in (i + 1u64)..j {
+                let id: i32 = ov[p]
+                let key: u64 = f64_to_sortable_u64(values[id.to_u64()])
+                let q: u64 = p
+                while q > i && f64_to_sortable_u64(values[ov[q - 1u64].to_u64()]) > key {
+                    ov[q] = ov[q - 1u64]
+                    q -= 1u64
+                }
+                ov[q] = id
+            }
+        }
+        i = j
+    }
+    order
+}

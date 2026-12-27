@@ -1,0 +1,130 @@
+namespace graph
+
+@derive(Copy, Eq, Show)
+pub struct GraphError {}
+
+/// Single-source CSR structure validation shared by `tarjan_scc_csr`, `dijkstra_csr`, and `topological_sort_csr`.
+pub fn validate_csr(node_count: u64, offsets: [u32], targets: [u32]) fails { GraphError } {
+    if node_count > 0x7fff_ffffu64 || offsets.len <= node_count { fail GraphError {} }
+    let prev: u64 = offsets[0u64].to_u64()
+    if prev > targets.len { fail GraphError {} }
+    for u in 0u64..node_count {
+        let nxt: u64 = offsets[u + 1u64].to_u64()
+        if nxt < prev || nxt > targets.len { fail GraphError {} }
+        prev = nxt
+    }
+}
+
+pub struct SccResult {
+    /// Number of strongly connected components (reverse topological order: sinks = `0`).
+    pub num_components: u64
+    /// Component index for every node `0..node_count`.
+    pub component_of: Vec<i32>
+}
+
+/// Iterative O(V + E) Tarjan strongly connected components over a CSR directed graph (`offsets`, `targets`).
+/// Safe zero-`unsafe` (`caps: []`) implementation over dense integer IDs (zero string hashing).
+@overflow(wrap)
+pub fn tarjan_scc_csr(node_count: u64, offsets: [u32], targets: [u32]) -> SccResult
+    fails { GraphError }
+{
+    validate_csr(node_count, offsets, targets)?
+    let e_len: u64 = targets.len
+    if offsets.len <= node_count { fail GraphError {} }
+    let disc: Vec<i32> = Vec.filled<i32>(node_count, -1i32)
+    let low: Vec<i32> = Vec.filled<i32>(node_count, 0i32)
+    let stack: Vec<i32> = Vec.filled<i32>(node_count, 0i32)
+    let on_stack: Vec<u8> = Vec.filled<u8>(node_count, 0u8)
+    let call_node: Vec<u32> = Vec.filled<u32>(node_count, 0u32)
+    let call_edge: Vec<u32> = Vec.filled<u32>(node_count, 0u32)
+    let comp_of: Vec<i32> = Vec.filled<i32>(node_count, -1i32)
+
+    let disc_v: [i32] = disc.view_of_mut()
+    let low_v: [i32] = low.view_of_mut()
+    let st_v: [i32] = stack.view_of_mut()
+    let os_v: [u8] = on_stack.view_of_mut()
+    let cn_v: [u32] = call_node.view_of_mut()
+    let ce_v: [u32] = call_edge.view_of_mut()
+    let co_v: [i32] = comp_of.view_of_mut()
+    if disc_v.len < node_count || low_v.len < node_count || st_v.len < node_count || os_v.len < node_count || cn_v.len < node_count || ce_v.len < node_count || co_v.len < node_count {
+        fail GraphError {}
+    }
+
+    let serial: i32 = 0i32
+    let st_top: u64 = 0u64
+    let call_top: u64 = 0u64
+    let num_comp: u64 = 0u64
+
+    for root in 0u64..node_count {
+        if disc_v[root] != -1i32 { continue }
+        disc_v[root] = serial
+        low_v[root] = serial
+        serial += 1i32
+        if st_top < node_count {
+            st_v[st_top] = root.to_i32()
+            st_top += 1u64
+        }
+        os_v[root] = 1u8
+        cn_v[0u64] = root.to_u32()
+        ce_v[0u64] = offsets[root]
+        call_top = 1u64
+
+        while call_top > 0u64 {
+            let top: u64 = call_top - 1u64
+            if top >= node_count { break }
+            let u: u64 = cn_v[top].to_u64()
+            if u >= node_count { break }
+            let e_idx: u32 = ce_v[top]
+            let end_e: u32 = offsets[u + 1u64]
+            if e_idx < end_e {
+                ce_v[top] = e_idx + 1u32
+                let eu: u64 = e_idx.to_u64()
+                if eu >= e_len { continue }
+                let v: u64 = targets[eu].to_u64()
+                if v >= node_count { continue }
+                let dv: i32 = disc_v[v]
+                if dv == -1i32 {
+                    disc_v[v] = serial
+                    low_v[v] = serial
+                    serial += 1i32
+                    if st_top < node_count {
+                        st_v[st_top] = v.to_i32()
+                        st_top += 1u64
+                    }
+                    os_v[v] = 1u8
+                    if call_top < node_count {
+                        cn_v[call_top] = v.to_u32()
+                        ce_v[call_top] = offsets[v]
+                        call_top += 1u64
+                    }
+                } else if os_v[v] == 1u8 && dv < low_v[u] {
+                    low_v[u] = dv
+                }
+            } else {
+                call_top -= 1u64
+                if low_v[u] == disc_v[u] {
+                    let cid: i32 = num_comp.to_i32()
+                    while st_top > 0u64 {
+                        st_top -= 1u64
+                        if st_top >= node_count { break }
+                        let w: u64 = st_v[st_top].to_u64()
+                        if w < node_count {
+                            os_v[w] = 0u8
+                            co_v[w] = cid
+                        }
+                        if w == u { break }
+                    }
+                    num_comp += 1u64
+                }
+                if call_top > 0u64 {
+                    let p_top: u64 = call_top - 1u64
+                    if p_top < node_count {
+                        let parent: u64 = cn_v[p_top].to_u64()
+                        if parent < node_count && low_v[u] < low_v[parent] { low_v[parent] = low_v[u] }
+                    }
+                }
+            }
+        }
+    }
+    SccResult { num_components: num_comp, component_of: comp_of }
+}
