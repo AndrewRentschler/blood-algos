@@ -85,6 +85,87 @@ priv fn HexFlowField.bump_gen(mut f: HexFlowField) -> u32 {
     f.gen
 }
 
+@inline(always) @overflow(wrap)
+priv fn hex_bfs_relax(
+    nidx: u64,
+    idx_i: i32,
+    next_d: u32,
+    gen: u32,
+    n: u64,
+    mut seen: [u32],
+    blk_v: [u8],
+    mut dist_v: [u32],
+    mut cf_v: [i32],
+    mut q_v: [i32],
+    q_tail: u64,
+) -> u64 {
+    if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
+        seen[nidx] = gen
+        dist_v[nidx] = next_d
+        cf_v[nidx] = idx_i
+        q_v[q_tail] = nidx.to_i32()
+        return q_tail + 1u64
+    }
+    q_tail
+}
+
+@inline(never) @overflow(wrap)
+priv fn hex_bfs_kernel(
+    mut dist_v: [u32],
+    mut cf_v: [i32],
+    mut q_v: [i32],
+    mut seen: [u32],
+    blk_v: [u8],
+    n: u64,
+    rad_u: u64,
+    stride_u: u64,
+    mask: u64,
+    shift: u64,
+    gen: u32,
+    q_tail_init: u64,
+) -> u64 {
+    assert dist_v.len == n && cf_v.len == n && q_v.len == n && seen.len == n && blk_v.len == n
+    let span_m1: u64 = rad_u * 2u64
+    let qr_hi: u64 = rad_u * 3u64
+    let q_head: u64 = 0u64
+    let q_tail: u64 = q_tail_init
+    while q_head < q_tail && q_head < n {
+        let idx: u64 = q_v[q_head].to_u64()
+        q_head += 1u64
+        if idx >= n { continue }
+        let q_off: u64 = idx & mask
+        let r_off: u64 = idx >> shift
+        let qr_off: u64 = q_off + r_off
+        let next_d: u32 = dist_v[idx] + 1u32
+        let idx_i: i32 = idx.to_i32()
+        // Dir 0: (+1, 0), s-1
+        if q_off < span_m1 && qr_off < qr_hi {
+            q_tail = hex_bfs_relax(idx + 1u64, idx_i, next_d, gen, n, mut seen, blk_v, mut dist_v, mut cf_v, mut q_v, q_tail)
+        }
+        // Dir 1: (+1, -1), s unchanged
+        if q_off < span_m1 && r_off > 0u64 {
+            q_tail = hex_bfs_relax(idx + 1u64 - stride_u, idx_i, next_d, gen, n, mut seen, blk_v, mut dist_v, mut cf_v, mut q_v, q_tail)
+        }
+        // Dir 2: (0, -1), s+1
+        if r_off > 0u64 && qr_off > rad_u {
+            q_tail = hex_bfs_relax(idx - stride_u, idx_i, next_d, gen, n, mut seen, blk_v, mut dist_v, mut cf_v, mut q_v, q_tail)
+        }
+        // Dir 3: (-1, 0), s+1
+        if q_off > 0u64 && qr_off > rad_u {
+            q_tail = hex_bfs_relax(idx - 1u64, idx_i, next_d, gen, n, mut seen, blk_v, mut dist_v, mut cf_v, mut q_v, q_tail)
+        }
+        // Dir 4: (-1, +1), s unchanged
+        if q_off > 0u64 && r_off < span_m1 {
+            q_tail = hex_bfs_relax(idx + stride_u - 1u64, idx_i, next_d, gen, n, mut seen, blk_v, mut dist_v, mut cf_v, mut q_v, q_tail)
+        }
+        // Dir 5: (0, +1), s-1
+        if r_off < span_m1 && qr_off < qr_hi {
+            q_tail = hex_bfs_relax(idx + stride_u, idx_i, next_d, gen, n, mut seen, blk_v, mut dist_v, mut cf_v, mut q_v, q_tail)
+        }
+    }
+    q_tail
+}
+
 /// Multi-source unweighted BFS flow field over hex disc. Returns reachable cell count.
 @overflow(wrap)
 pub fn HexFlowField.compute_bfs(mut f: HexFlowField, goal_qr: [i64], blocked: [u8]) -> u64 fails { SearchError } {
@@ -100,7 +181,6 @@ pub fn HexFlowField.compute_bfs(mut f: HexFlowField, goal_qr: [i64], blocked: [u
     let q_v: [i32] = f.queue.slice_mut(0u64, n)
     let seen: [u32] = f.seen_gen.slice_mut(0u64, n)
     let blk_v: [u8] = blocked[0u64..n]
-    let q_head: u64 = 0u64
     let q_tail: u64 = 0u64
     let g_count: u64 = goal_qr.len / 2u64
     for gi in 0u64..g_count {
@@ -114,67 +194,86 @@ pub fn HexFlowField.compute_bfs(mut f: HexFlowField, goal_qr: [i64], blocked: [u
             }
         }
     }
-    let neg_rad: i64 = -rad
-    let stride_u: u64 = f.stride
-    while q_head < q_tail && q_head < n {
-        let idx: u64 = q_v[q_head].to_u64()
-        q_head += 1u64
-        if idx >= n { continue }
-        let q: i64 = (idx & mask).to_i64() - rad
-        let r: i64 = (idx >> shift).to_i64() - rad
-        let qr: i64 = q + r
-        let next_d: u32 = sat_add_dist(dist_v[idx], 1u32)
-        let idx_i: i32 = idx.to_i32()
-        // Dir 0: (+1, 0), s-1
-        if q < rad && qr < rad {
-            let nidx: u64 = idx + 1u64
-            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
-                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
-                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
-            }
-        }
-        // Dir 1: (+1, -1), s unchanged
-        if q < rad && r > neg_rad {
-            let nidx: u64 = idx + 1u64 - stride_u
-            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
-                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
-                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
-            }
-        }
-        // Dir 2: (0, -1), s+1
-        if r > neg_rad && qr > neg_rad {
-            let nidx: u64 = idx - stride_u
-            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
-                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
-                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
-            }
-        }
-        // Dir 3: (-1, 0), s+1
-        if q > neg_rad && qr > neg_rad {
-            let nidx: u64 = idx - 1u64
-            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
-                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
-                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
-            }
-        }
-        // Dir 4: (-1, +1), s unchanged
-        if q > neg_rad && r < rad {
-            let nidx: u64 = idx + stride_u - 1u64
-            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
-                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
-                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
-            }
-        }
-        // Dir 5: (0, +1), s-1
-        if r < rad && qr < rad {
-            let nidx: u64 = idx + stride_u
-            if nidx < n && seen[nidx] != gen && blk_v[nidx] == 0u8 && q_tail < n {
-                seen[nidx] = gen; dist_v[nidx] = next_d; cf_v[nidx] = idx_i
-                q_v[q_tail] = nidx.to_i32(); q_tail += 1u64
+    hex_bfs_kernel(mut dist_v, mut cf_v, mut q_v, mut seen, blk_v, n, rad.to_u64(), f.stride, mask, shift, gen, q_tail)
+}
+
+@inline(always) @overflow(wrap)
+priv fn hex_weighted_relax(
+    nidx: u64,
+    idx_i: i32,
+    d: u32,
+    gen: u32,
+    n: u64,
+    mut_mode: u8,
+    costs_v: [u32],
+    mut seen: [u32],
+    mut dist_v: [u32],
+    mut cf_v: [i32],
+    mut heap: RadixHeap,
+) {
+    if nidx < n {
+        let w: u32 = costs_v[nidx]
+        if w > 0u32 {
+            let nd: u32 = sat_add_dist(d, w)
+            let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
+            if better {
+                seen[nidx] = gen
+                dist_v[nidx] = nd
+                cf_v[nidx] = idx_i
+                heap.push_monotone(nidx.to_i32(), nd)
             }
         }
     }
-    q_tail
+}
+
+@inline(never) @overflow(wrap)
+priv fn hex_weighted_kernel(
+    mut dist_v: [u32],
+    mut cf_v: [i32],
+    mut seen: [u32],
+    costs_v: [u32],
+    mut heap: RadixHeap,
+    n: u64,
+    rad_u: u64,
+    stride_u: u64,
+    mask: u64,
+    shift: u64,
+    gen: u32,
+    mut_mode: u8,
+) -> u64 {
+    assert dist_v.len == n && cf_v.len == n && seen.len == n && costs_v.len == n
+    let span_m1: u64 = rad_u * 2u64
+    let qr_hi: u64 = rad_u * 3u64
+    let settled: u64 = 0u64
+    while heap.size() > 0u64 {
+        let idx: u64 = heap.pop_value().to_u64()
+        let d: u32 = heap.last_min()
+        if idx >= n || d != dist_v[idx] { continue }
+        settled += 1u64
+        let q_off: u64 = idx & mask
+        let r_off: u64 = idx >> shift
+        let qr_off: u64 = q_off + r_off
+        let idx_i: i32 = idx.to_i32()
+        if q_off < span_m1 && qr_off < qr_hi {
+            hex_weighted_relax(idx + 1u64, idx_i, d, gen, n, mut_mode, costs_v, mut seen, mut dist_v, mut cf_v, mut heap)
+        }
+        if q_off < span_m1 && r_off > 0u64 {
+            hex_weighted_relax(idx + 1u64 - stride_u, idx_i, d, gen, n, mut_mode, costs_v, mut seen, mut dist_v, mut cf_v, mut heap)
+        }
+        if r_off > 0u64 && qr_off > rad_u {
+            hex_weighted_relax(idx - stride_u, idx_i, d, gen, n, mut_mode, costs_v, mut seen, mut dist_v, mut cf_v, mut heap)
+        }
+        if q_off > 0u64 && qr_off > rad_u {
+            hex_weighted_relax(idx - 1u64, idx_i, d, gen, n, mut_mode, costs_v, mut seen, mut dist_v, mut cf_v, mut heap)
+        }
+        if q_off > 0u64 && r_off < span_m1 {
+            hex_weighted_relax(idx + stride_u - 1u64, idx_i, d, gen, n, mut_mode, costs_v, mut seen, mut dist_v, mut cf_v, mut heap)
+        }
+        if r_off < span_m1 && qr_off < qr_hi {
+            hex_weighted_relax(idx + stride_u, idx_i, d, gen, n, mut_mode, costs_v, mut seen, mut dist_v, mut cf_v, mut heap)
+        }
+    }
+    settled
 }
 
 /// Multi-source weighted Dijkstra hex flow field using `RadixHeap`. `costs[idx] == 0` is impassable.
@@ -209,92 +308,7 @@ priv fn compute_weighted_m(mut f: HexFlowField, goal_qr: [i64], costs: [u32], mu
             }
         }
     }
-    let neg_rad: i64 = -rad
-    let stride_u: u64 = f.stride
-    let settled: u64 = 0u64
-    while f.heap.size() > 0u64 {
-        let idx: u64 = f.heap.pop_value().to_u64()
-        let d: u32 = f.heap.last_min()
-        if idx >= n || d != dist_v[idx] { continue }
-        settled += 1u64
-        let q: i64 = (idx & mask).to_i64() - rad
-        let r: i64 = (idx >> shift).to_i64() - rad
-        let qr: i64 = q + r
-        let idx_i: i32 = idx.to_i32()
-        // Dir 0: (+1, 0)
-        if q < rad && qr < rad {
-            let nidx: u64 = idx + 1u64
-            if nidx < n {
-                let w: u32 = costs_v[nidx]
-                if w > 0u32 {
-                    let nd: u32 = sat_add_dist(d, w)
-                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
-                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
-                }
-            }
-        }
-        // Dir 1: (+1, -1)
-        if q < rad && r > neg_rad {
-            let nidx: u64 = idx + 1u64 - stride_u
-            if nidx < n {
-                let w: u32 = costs_v[nidx]
-                if w > 0u32 {
-                    let nd: u32 = sat_add_dist(d, w)
-                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
-                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
-                }
-            }
-        }
-        // Dir 2: (0, -1)
-        if r > neg_rad && qr > neg_rad {
-            let nidx: u64 = idx - stride_u
-            if nidx < n {
-                let w: u32 = costs_v[nidx]
-                if w > 0u32 {
-                    let nd: u32 = sat_add_dist(d, w)
-                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
-                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
-                }
-            }
-        }
-        // Dir 3: (-1, 0)
-        if q > neg_rad && qr > neg_rad {
-            let nidx: u64 = idx - 1u64
-            if nidx < n {
-                let w: u32 = costs_v[nidx]
-                if w > 0u32 {
-                    let nd: u32 = sat_add_dist(d, w)
-                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
-                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
-                }
-            }
-        }
-        // Dir 4: (-1, +1)
-        if q > neg_rad && r < rad {
-            let nidx: u64 = idx + stride_u - 1u64
-            if nidx < n {
-                let w: u32 = costs_v[nidx]
-                if w > 0u32 {
-                    let nd: u32 = sat_add_dist(d, w)
-                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
-                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
-                }
-            }
-        }
-        // Dir 5: (0, +1)
-        if r < rad && qr < rad {
-            let nidx: u64 = idx + stride_u
-            if nidx < n {
-                let w: u32 = costs_v[nidx]
-                if w > 0u32 {
-                    let nd: u32 = sat_add_dist(d, w)
-                    let better: bool = if mut_mode == 1u8 { seen[nidx] != gen || nd.to_i32() < dist_v[nidx].to_i32() } else { seen[nidx] != gen || nd < dist_v[nidx] }
-                    if better { seen[nidx] = gen; dist_v[nidx] = nd; cf_v[nidx] = idx_i; f.heap.push_monotone(nidx.to_i32(), nd) }
-                }
-            }
-        }
-    }
-    settled
+    hex_weighted_kernel(mut dist_v, mut cf_v, mut seen, costs_v, mut f.heap, n, rad.to_u64(), f.stride, mask, shift, gen, mut_mode)
 }
 
 pub fn HexFlowField.distance_at(f: HexFlowField, q: i64, r: i64) -> i64 {

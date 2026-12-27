@@ -1,13 +1,13 @@
 {
-  "tag": "ffi-m2max",
-  "captured_at": "2026-12-27T13:51:22.787Z",
+  "tag": "ffi-bench",
+  "captured_at": "2026-12-27T20:45:11.220Z",
   "host": "darwin-arm64",
   "rounds": 51,
   "dylib_bytes": 234773,
-  "micro_noop_slice_ns_per_call": 34.78,
-  "canary_before_ns": 3502916,
-  "canary_after_ns": 3393083,
-  "canary_drift_pct": -3.14,
+  "micro_noop_slice_ns_per_call": 35.12,
+  "canary_before_ns": 3725958,
+  "canary_after_ns": 3874750,
+  "canary_drift_pct": 3.99,
   "canary_ok": true,
   "trap_isolation": {
     "assert_trap_code": 9,
@@ -19,14 +19,14 @@
   },
   "parity": "9/9 EXACT vs pinned native golden checksums + brute-force searchCounts (incl. zero-copy prebuilt SoA kNN, count=0 status & u64 overflow guards)",
   "load_before": [
-    2.90771484375,
-    3.17822265625,
-    3.50927734375
+    4.42041015625,
+    4.5341796875,
+    5.55859375
   ],
   "load_after": [
-    2.87890625,
-    3.1533203125,
-    3.494140625
+    4.486328125,
+    4.5400390625,
+    5.54248046875
   ],
   "abi_caveats": [
     "@export functions cannot be generic, cannot declare fails, and cannot return [T]/Vec<T>/buf<T> (caller owns TypedArray output buffers).",
@@ -44,20 +44,20 @@
         {
           "lang": "blood-ffi",
           "rounds": 51,
-          "median_ns": 23234000,
-          "ci95_lo_ns": 23052458,
-          "ci95_hi_ns": 23510917,
-          "p95_ns": 24504666,
-          "p99_ns": 25424166
+          "median_ns": 23289000,
+          "ci95_lo_ns": 22825000,
+          "ci95_hi_ns": 23626416,
+          "p95_ns": 24373792,
+          "p99_ns": 24436208
         },
         {
           "lang": "flatbush",
           "rounds": 51,
-          "median_ns": 35060167,
-          "ci95_lo_ns": 34659958,
-          "ci95_hi_ns": 35877083,
-          "p95_ns": 40157166,
-          "p99_ns": 43010291
+          "median_ns": 33268375,
+          "ci95_lo_ns": 32819292,
+          "ci95_hi_ns": 33687917,
+          "p95_ns": 36015250,
+          "p99_ns": 37058625
         }
       ]
     },
@@ -67,20 +67,20 @@
         {
           "lang": "blood-ffi-soa-batched-qonly",
           "rounds": 51,
-          "median_ns": 33405458,
-          "ci95_lo_ns": 33058000,
-          "ci95_hi_ns": 33573875,
-          "p95_ns": 34800667,
-          "p99_ns": 42498958
+          "median_ns": 35548125,
+          "ci95_lo_ns": 35071792,
+          "ci95_hi_ns": 36214709,
+          "p95_ns": 37197458,
+          "p99_ns": 37601833
         },
         {
           "lang": "flatbush-qonly-alloc",
           "rounds": 51,
-          "median_ns": 49498791,
-          "ci95_lo_ns": 49110916,
-          "ci95_hi_ns": 49846084,
-          "p95_ns": 51214709,
-          "p99_ns": 51806500
+          "median_ns": 52525250,
+          "ci95_lo_ns": 52150875,
+          "ci95_hi_ns": 53416917,
+          "p95_ns": 55241834,
+          "p99_ns": 59310542
         }
       ]
     },
@@ -90,20 +90,20 @@
         {
           "lang": "blood-ffi-build+knn-batched",
           "rounds": 51,
-          "median_ns": 55527458,
-          "ci95_lo_ns": 55309541,
-          "ci95_hi_ns": 55815541,
-          "p95_ns": 59182667,
-          "p99_ns": 60659375
+          "median_ns": 58112542,
+          "ci95_lo_ns": 57008542,
+          "ci95_hi_ns": 59062459,
+          "p95_ns": 61644250,
+          "p99_ns": 115266542
         },
         {
           "lang": "flatbush-build+knn-alloc",
           "rounds": 51,
-          "median_ns": 83976958,
-          "ci95_lo_ns": 83684625,
-          "ci95_hi_ns": 84325583,
-          "p95_ns": 88431000,
-          "p99_ns": 89213500
+          "median_ns": 85622334,
+          "ci95_lo_ns": 84654792,
+          "ci95_hi_ns": 87182459,
+          "p95_ns": 91081041,
+          "p99_ns": 93317625
         }
       ]
     },
@@ -113,11 +113,11 @@
         {
           "lang": "blood-ffi",
           "rounds": 51,
-          "median_ns": 387958,
-          "ci95_lo_ns": 381125,
-          "ci95_hi_ns": 393875,
-          "p95_ns": 421125,
-          "p99_ns": 429000
+          "median_ns": 379916,
+          "ci95_lo_ns": 377125,
+          "ci95_hi_ns": 382791,
+          "p95_ns": 410209,
+          "p99_ns": 420333
         }
       ]
     },
@@ -127,11 +127,11 @@
         {
           "lang": "blood-ffi",
           "rounds": 51,
-          "median_ns": 1399750,
-          "ci95_lo_ns": 1388167,
-          "ci95_hi_ns": 1406792,
-          "p95_ns": 1473625,
-          "p99_ns": 1486000
+          "median_ns": 1407291,
+          "ci95_lo_ns": 1393250,
+          "ci95_hi_ns": 1421167,
+          "p95_ns": 1473375,
+          "p99_ns": 1518916
         }
       ]
     }

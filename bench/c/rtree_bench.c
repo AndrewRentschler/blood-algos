@@ -367,24 +367,37 @@ static size_t rtree_knn(RTree *t, double qx, double qy, size_t k, int32_t *restr
                     double dx = axis_d(bx0[p], bx1[p], qx), dx2 = dx * dx;
                     if (dx2 > max_d2 || (nearest >= 0 && dx2 >= max_d2)) continue;
                     double dy = axis_d(by0[p], by1[p], qy), d2 = dx2 + dy * dy;
-                    if (d2 < max_d2 || (nearest < 0 && d2 <= max_d2)) { max_d2 = d2; nearest = indices[p]; }
+                    if (d2 < max_d2 || (nearest < 0 && d2 <= max_d2)) {
+                        max_d2 = d2; nearest = indices[p];
+                        if (max_d2 == 0.0) break;
+                    }
                 }
                 continue;
             }
             size_t start = sp, end = np + NODE_SIZE;
             if (end > level_bounds[lvl]) end = level_bounds[lvl];
+            size_t best_idx = start; double best_d2 = INFINITY;
             for (size_t p = np; p < end; p++) {
                 double dx = axis_d(bx0[p], bx1[p], qx), dx2 = dx * dx;
                 if (dx2 > max_d2 || (nearest >= 0 && dx2 >= max_d2)) continue;
                 double dy = axis_d(by0[p], by1[p], qy), d2 = dx2 + dy * dy;
                 if (d2 < max_d2 || (nearest < 0 && d2 <= max_d2)) {
+                    if (d2 < best_d2) { best_d2 = d2; best_idx = sp; }
                     knn_pos[sp] = (size_t)indices[p]; knn_dist[sp] = d2; knn_lvl[sp++] = (uint8_t)(lvl - 1);
                 }
             }
             size_t count = sp - start;
             if (count > 1) {
-                size_t lim = lvl <= 1 ? (count - 1 < 3 ? count - 1 : 3) : 1;
-                for (size_t i = 0; i < lim; i++) select_min_to_target(knn_pos, knn_dist, knn_lvl, start, sp - 1 - i);
+                size_t top_i = sp - 1;
+                if (best_idx != top_i) {
+                    size_t tp = knn_pos[best_idx]; double td = knn_dist[best_idx]; uint8_t tl = knn_lvl[best_idx];
+                    knn_pos[best_idx] = knn_pos[top_i]; knn_dist[best_idx] = knn_dist[top_i]; knn_lvl[best_idx] = knn_lvl[top_i];
+                    knn_pos[top_i] = tp; knn_dist[top_i] = td; knn_lvl[top_i] = tl;
+                }
+                if (lvl <= 1 && count > 2) {
+                    size_t extra = count - 2 < 2 ? count - 2 : 2;
+                    for (size_t i = 1; i <= extra; i++) select_min_to_target(knn_pos, knn_dist, knn_lvl, start, top_i - i);
+                }
             }
         }
         if (nearest < 0) return 0;
@@ -420,18 +433,28 @@ static size_t rtree_knn(RTree *t, double qx, double qy, size_t k, int32_t *restr
             }
             size_t start = sp, end = np + NODE_SIZE;
             if (end > level_bounds[lvl]) end = level_bounds[lvl];
+            size_t best_idx = start; double best_d2 = INFINITY;
             for (size_t p = np; p < end; p++) {
                 double dx = axis_d(bx0[p], bx1[p], qx), dx2 = dx * dx;
                 if (dx2 > max_d2 || (kc >= k && dx2 >= max_d2)) continue;
                 double dy = axis_d(by0[p], by1[p], qy), d2 = dx2 + dy * dy;
                 if (d2 <= max_d2 && (kc < k || d2 < max_d2)) {
+                    if (d2 < best_d2) { best_d2 = d2; best_idx = sp; }
                     knn_pos[sp] = (size_t)indices[p]; knn_dist[sp] = d2; knn_lvl[sp++] = (uint8_t)(lvl - 1);
                 }
             }
             size_t count = sp - start;
             if (count > 1) {
-                size_t lim = lvl <= 1 ? (count - 1 < 3 ? count - 1 : 3) : 1;
-                for (size_t i = 0; i < lim; i++) select_min_to_target(knn_pos, knn_dist, knn_lvl, start, sp - 1 - i);
+                size_t top_i = sp - 1;
+                if (best_idx != top_i) {
+                    size_t tp = knn_pos[best_idx]; double td = knn_dist[best_idx]; uint8_t tl = knn_lvl[best_idx];
+                    knn_pos[best_idx] = knn_pos[top_i]; knn_dist[best_idx] = knn_dist[top_i]; knn_lvl[best_idx] = knn_lvl[top_i];
+                    knn_pos[top_i] = tp; knn_dist[top_i] = td; knn_lvl[top_i] = tl;
+                }
+                if (lvl <= 1 && count > 2) {
+                    size_t extra = count - 2 < 2 ? count - 2 : 2;
+                    for (size_t i = 1; i <= extra; i++) select_min_to_target(knn_pos, knn_dist, knn_lvl, start, top_i - i);
+                }
             }
         }
         memcpy(out, k_id, kc * sizeof(int32_t));

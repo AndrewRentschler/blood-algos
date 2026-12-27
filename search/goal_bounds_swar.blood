@@ -19,7 +19,7 @@ priv const HEX_TOP: u32 = 0x2082_0820u32
 
 priv const ALL_ONES: u32 = 0xffff_ffffu32
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn swar_seed_nbr(
     n_pad: u64,
     lane_all: u32,
@@ -43,7 +43,7 @@ priv fn swar_seed_nbr(
     fl
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn swar_push_edge(
     np: u64,
     w: u32,
@@ -52,12 +52,11 @@ priv fn swar_push_edge(
     mut next_front: [i32],
     next_len: u64,
 ) -> u64 {
-    if np >= seen.len || np >= nxt.len { return next_len }
     let fresh: u32 = w & (ALL_ONES ^ seen[np])
     if fresh == 0u32 { return next_len }
     let nl: u64 = next_len
     let prev: u32 = nxt[np]
-    if prev == 0u32 && nl < next_front.len {
+    if prev == 0u32 {
         next_front[nl] = np.to_i32()
         nl += 1u64
     }
@@ -65,7 +64,207 @@ priv fn swar_push_edge(
     nl
 }
 
-@overflow(wrap)
+@inline(always) @overflow(wrap)
+priv fn swar_wave4(
+    fl: u64,
+    stride: u64,
+    pad_size: u64,
+    cf: [i32],
+    mut nf: [i32],
+    mut seen: [u32],
+    mut cur: [u32],
+    mut nxt: [u32],
+    mut own: [u32],
+) -> u64 {
+    let nl: u64 = 0u64
+    let fl_c: u64 = if fl <= pad_size { fl } else { pad_size }
+    for i in 0u64..fl_c {
+        let p: u64 = cf[i].to_u64()
+        if p < stride || p + stride >= pad_size { continue }
+        let w: u32 = cur[p]
+        cur[p] = 0u32
+        nl = swar_push_edge(p + 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p + stride, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - stride, w, seen, mut nxt, mut nf, nl)
+    }
+    let nl_c: u64 = if nl <= pad_size { nl } else { pad_size }
+    for i in 0u64..nl_c {
+        let p: u64 = nf[i].to_u64()
+        let fresh: u32 = nxt[p]
+        nxt[p] = 0u32
+        let m1: u32 = fresh | ((fresh & NIB_NOT_3) << 1u32)
+        let m2: u32 = m1 | ((m1 & NIB_LOW_2) << 2u32)
+        let win: u32 = m2 & (ALL_ONES ^ ((m2 & NIB_NOT_3) << 1u32))
+        seen[p] = seen[p] | (((m2 & NIB_TOP) >> 3u32) * 15u32)
+        cur[p] = win
+        own[p] = own[p] | win
+    }
+    nl
+}
+
+@inline(never) @overflow(wrap)
+priv fn swar_bfs_grid4(
+    fl_init: u64,
+    stride: u64,
+    pad_size: u64,
+    mut fa: [i32],
+    mut fb: [i32],
+    mut seen: [u32],
+    mut cur: [u32],
+    mut nxt: [u32],
+    mut own: [u32],
+) {
+    assert stride >= 2u64 && seen.len == pad_size && cur.len == pad_size && nxt.len == pad_size && own.len == pad_size && fa.len == pad_size && fb.len == pad_size
+    let fl: u64 = fl_init
+    let use_a: bool = true
+    while fl > 0u64 {
+        fl = if use_a {
+            swar_wave4(fl, stride, pad_size, fa, mut fb, mut seen, mut cur, mut nxt, mut own)
+        } else {
+            swar_wave4(fl, stride, pad_size, fb, mut fa, mut seen, mut cur, mut nxt, mut own)
+        }
+        use_a = !use_a
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn swar_wave8(
+    fl: u64,
+    stride: u64,
+    pad_size: u64,
+    cf: [i32],
+    mut nf: [i32],
+    mut seen: [u32],
+    mut cur: [u32],
+    mut nxt: [u32],
+    mut own: [u32],
+) -> u64 {
+    let nl: u64 = 0u64
+    let fl_c: u64 = if fl <= pad_size { fl } else { pad_size }
+    for i in 0u64..fl_c {
+        let p: u64 = cf[i].to_u64()
+        if p < stride + 1u64 || p + stride + 1u64 >= pad_size { continue }
+        let w: u32 = cur[p]
+        cur[p] = 0u32
+        nl = swar_push_edge(p + 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p + stride, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - stride, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p + stride + 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p + stride - 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - stride - 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - stride + 1u64, w, seen, mut nxt, mut nf, nl)
+    }
+    let nl_c: u64 = if nl <= pad_size { nl } else { pad_size }
+    for i in 0u64..nl_c {
+        let p: u64 = nf[i].to_u64()
+        let fresh: u32 = nxt[p]
+        nxt[p] = 0u32
+        let m1: u32 = fresh | ((fresh & BYTE_NOT_7) << 1u32)
+        let m2: u32 = m1 | ((m1 & BYTE_LOW_6) << 2u32)
+        let m3: u32 = m2 | ((m2 & BYTE_LOW_4) << 4u32)
+        let win: u32 = m3 & (ALL_ONES ^ ((m3 & BYTE_NOT_7) << 1u32))
+        seen[p] = seen[p] | (((m3 & BYTE_TOP) >> 7u32) * 255u32)
+        cur[p] = win
+        own[p] = own[p] | win
+    }
+    nl
+}
+
+@inline(never) @overflow(wrap)
+priv fn swar_bfs_grid8(
+    fl_init: u64,
+    stride: u64,
+    pad_size: u64,
+    mut fa: [i32],
+    mut fb: [i32],
+    mut seen: [u32],
+    mut cur: [u32],
+    mut nxt: [u32],
+    mut own: [u32],
+) {
+    assert stride >= 2u64 && seen.len == pad_size && cur.len == pad_size && nxt.len == pad_size && own.len == pad_size && fa.len == pad_size && fb.len == pad_size
+    let fl: u64 = fl_init
+    let use_a: bool = true
+    while fl > 0u64 {
+        fl = if use_a {
+            swar_wave8(fl, stride, pad_size, fa, mut fb, mut seen, mut cur, mut nxt, mut own)
+        } else {
+            swar_wave8(fl, stride, pad_size, fb, mut fa, mut seen, mut cur, mut nxt, mut own)
+        }
+        use_a = !use_a
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn swar_wave_hex6(
+    fl: u64,
+    stride: u64,
+    pad_size: u64,
+    cf: [i32],
+    mut nf: [i32],
+    mut seen: [u32],
+    mut cur: [u32],
+    mut nxt: [u32],
+    mut own: [u32],
+) -> u64 {
+    let nl: u64 = 0u64
+    let fl_c: u64 = if fl <= pad_size { fl } else { pad_size }
+    for i in 0u64..fl_c {
+        let p: u64 = cf[i].to_u64()
+        if p < stride || p + stride >= pad_size { continue }
+        let w: u32 = cur[p]
+        cur[p] = 0u32
+        nl = swar_push_edge(p + 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - stride + 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - stride, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p - 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p + stride - 1u64, w, seen, mut nxt, mut nf, nl)
+        nl = swar_push_edge(p + stride, w, seen, mut nxt, mut nf, nl)
+    }
+    let nl_c: u64 = if nl <= pad_size { nl } else { pad_size }
+    for i in 0u64..nl_c {
+        let p: u64 = nf[i].to_u64()
+        let fresh: u32 = nxt[p]
+        nxt[p] = 0u32
+        let m1: u32 = fresh | ((fresh & HEX_NOT_5) << 1u32)
+        let m2: u32 = m1 | ((m1 & HEX_LOW_4) << 2u32)
+        let m3: u32 = m2 | ((m2 & HEX_LOW_2) << 4u32)
+        let win: u32 = m3 & (ALL_ONES ^ ((m3 & HEX_NOT_5) << 1u32))
+        seen[p] = seen[p] | (((m3 & HEX_TOP) >> 5u32) * 63u32)
+        cur[p] = win
+        own[p] = own[p] | win
+    }
+    nl
+}
+
+@inline(never) @overflow(wrap)
+priv fn swar_bfs_hex6(
+    fl_init: u64,
+    stride: u64,
+    pad_size: u64,
+    mut fa: [i32],
+    mut fb: [i32],
+    mut seen: [u32],
+    mut cur: [u32],
+    mut nxt: [u32],
+    mut own: [u32],
+) {
+    assert stride >= 2u64 && seen.len == pad_size && cur.len == pad_size && nxt.len == pad_size && own.len == pad_size && fa.len == pad_size && fb.len == pad_size
+    let fl: u64 = fl_init
+    let use_a: bool = true
+    while fl > 0u64 {
+        fl = if use_a {
+            swar_wave_hex6(fl, stride, pad_size, fa, mut fb, mut seen, mut cur, mut nxt, mut own)
+        } else {
+            swar_wave_hex6(fl, stride, pad_size, fb, mut fa, mut seen, mut cur, mut nxt, mut own)
+        }
+        use_a = !use_a
+    }
+}
+
+@inline(never) @overflow(wrap)
 priv fn reduce_swar_rows(
     width: u64,
     height: u64,
@@ -83,18 +282,17 @@ priv fn reduce_swar_rows(
     }
     for y in 0u64..height {
         let row_pad: u64 = (y + 1u64) * stride + 1u64
+        let row: [u32] = own[row_pad..(row_pad + width)]
         let row_mask: u32 = 0u32
         for x in 0u64..width {
-            let idx: u64 = row_pad + x
-            if idx >= own.len { break }
-            let fresh: u32 = own[idx] & (ALL_ONES ^ row_mask)
+            let fresh: u32 = row[x] & (ALL_ONES ^ row_mask)
             if fresh == 0u32 { continue }
             row_mask = row_mask | fresh
             let xv: i16 = x.to_i16() + origin_x
             let rem: u32 = fresh
             while rem != 0u32 {
                 let bit: u64 = std.u32.trailing_zeros(rem).to_u64()
-                if bit < 32u64 && xv < min_x[bit] { min_x[bit] = xv }
+                if xv < min_x[bit] { min_x[bit] = xv }
                 rem = rem & (rem - 1u32)
             }
         }
@@ -103,25 +301,21 @@ priv fn reduce_swar_rows(
             let rem_y: u32 = row_mask
             while rem_y != 0u32 {
                 let bit: u64 = std.u32.trailing_zeros(rem_y).to_u64()
-                if bit < 32u64 {
-                    if yv < min_y[bit] { min_y[bit] = yv }
-                    max_y[bit] = yv
-                }
+                if yv < min_y[bit] { min_y[bit] = yv }
+                max_y[bit] = yv
                 rem_y = rem_y & (rem_y - 1u32)
             }
             let rx: u64 = width
             while rx > 0u64 && row_mask != 0u32 {
                 rx -= 1u64
-                let idx: u64 = row_pad + rx
-                if idx >= own.len { continue }
-                let hit: u32 = own[idx] & row_mask
+                let hit: u32 = row[rx] & row_mask
                 if hit == 0u32 { continue }
                 row_mask = row_mask ^ hit
                 let xv: i16 = rx.to_i16() + origin_x
                 let rem_r: u32 = hit
                 while rem_r != 0u32 {
                     let bit: u64 = std.u32.trailing_zeros(rem_r).to_u64()
-                    if bit < 32u64 && xv > max_x[bit] { max_x[bit] = xv }
+                    if xv > max_x[bit] { max_x[bit] = xv }
                     rem_r = rem_r & (rem_r - 1u32)
                 }
             }
@@ -200,10 +394,10 @@ priv fn run_grid_swar_bake(width: u64, height: u64, blocked: [u8], dir_count: u6
     let own_buf: Vec<u32> = Vec.filled<u32>(pad_size, 0u32)
     let front_a: Vec<i32> = Vec.filled<i32>(pad_size, 0i32)
     let front_b: Vec<i32> = Vec.filled<i32>(pad_size, 0i32)
-    let min_x: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MIN)
-    let max_x: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MAX)
-    let min_y: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MIN)
-    let max_y: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MAX)
+    let mnx_arr: [i16; 32] = [GB_EMPTY_MIN; 32]
+    let mxx_arr: [i16; 32] = [GB_EMPTY_MAX; 32]
+    let mny_arr: [i16; 32] = [GB_EMPTY_MIN; 32]
+    let mxy_arr: [i16; 32] = [GB_EMPTY_MAX; 32]
     let bounds: Vec<i16> = init_empty_bounds(total, dir_count)
 
     let seen: [u32] = seen_buf.slice_mut(0u64, pad_size)
@@ -212,10 +406,6 @@ priv fn run_grid_swar_bake(width: u64, height: u64, blocked: [u8], dir_count: u6
     let own: [u32] = own_buf.slice_mut(0u64, pad_size)
     let fa: [i32] = front_a.slice_mut(0u64, pad_size)
     let fb: [i32] = front_b.slice_mut(0u64, pad_size)
-    let mnx: [i16] = min_x.slice_mut(0u64, 32u64)
-    let mxx: [i16] = max_x.slice_mut(0u64, 32u64)
-    let mny: [i16] = min_y.slice_mut(0u64, 32u64)
-    let mxy: [i16] = max_y.slice_mut(0u64, 32u64)
     let bv: [i16] = bounds.slice_mut(0u64, total * dir_count * 4u64)
     let bv_len: u64 = total * dir_count * 4u64
     if bsv.len < pad_size || sov.len < total || spv.len < total {
@@ -227,8 +417,9 @@ priv fn run_grid_swar_bake(width: u64, height: u64, blocked: [u8], dir_count: u6
     while batch_start < src_count {
         let rem_s: u64 = src_count - batch_start
         let batch_len: u64 = if batch_size < rem_s { batch_size } else { rem_s }
-        for i in 0u64..pad_size { seen[i] = bsv[i]; own[i] = 0u32 }
-        for i in 0u64..32u64 { mnx[i] = GB_EMPTY_MIN; mxx[i] = GB_EMPTY_MAX; mny[i] = GB_EMPTY_MIN; mxy[i] = GB_EMPTY_MAX }
+        for i in 0u64..pad_size { seen[i] = bsv[i] }
+        for i in 0u64..pad_size { own[i] = 0u32 }
+        for i in 0u64..32u64 { mnx_arr[i] = GB_EMPTY_MIN; mxx_arr[i] = GB_EMPTY_MAX; mny_arr[i] = GB_EMPTY_MIN; mxy_arr[i] = GB_EMPTY_MAX }
         let fl: u64 = 0u64
         for j in 0u64..batch_len {
             let si: u64 = batch_start + j
@@ -259,66 +450,12 @@ priv fn run_grid_swar_bake(width: u64, height: u64, blocked: [u8], dir_count: u6
                 fl = swar_seed_nbr(s_pad - stride + 1u64, la, 128u32 << sh, mut seen, mut cur, mut own, mut fa, fl)
             }
         }
-        let use_a: bool = true
-        while fl > 0u64 {
-            let nl: u64 = 0u64
-            let fl_c: u64 = if fl <= pad_size { fl } else { pad_size }
-            for i in 0u64..fl_c {
-                let p: u64 = (if use_a { fa[i] } else { fb[i] }).to_u64()
-                if p >= pad_size { continue }
-                let w: u32 = cur[p]
-                cur[p] = 0u32
-                if use_a {
-                    nl = swar_push_edge(p + 1u64, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p + stride, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p - 1u64, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p - stride, w, seen, mut nxt, mut fb, nl)
-                    if dir_count == 8u64 {
-                        nl = swar_push_edge(p + stride + 1u64, w, seen, mut nxt, mut fb, nl)
-                        nl = swar_push_edge(p + stride - 1u64, w, seen, mut nxt, mut fb, nl)
-                        nl = swar_push_edge(p - stride - 1u64, w, seen, mut nxt, mut fb, nl)
-                        nl = swar_push_edge(p - stride + 1u64, w, seen, mut nxt, mut fb, nl)
-                    }
-                } else {
-                    nl = swar_push_edge(p + 1u64, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p + stride, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p - 1u64, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p - stride, w, seen, mut nxt, mut fa, nl)
-                    if dir_count == 8u64 {
-                        nl = swar_push_edge(p + stride + 1u64, w, seen, mut nxt, mut fa, nl)
-                        nl = swar_push_edge(p + stride - 1u64, w, seen, mut nxt, mut fa, nl)
-                        nl = swar_push_edge(p - stride - 1u64, w, seen, mut nxt, mut fa, nl)
-                        nl = swar_push_edge(p - stride + 1u64, w, seen, mut nxt, mut fa, nl)
-                    }
-                }
-            }
-            let nl_c: u64 = if nl <= pad_size { nl } else { pad_size }
-            for i in 0u64..nl_c {
-                let p: u64 = (if use_a { fb[i] } else { fa[i] }).to_u64()
-                if p >= pad_size { continue }
-                let fresh: u32 = nxt[p]
-                nxt[p] = 0u32
-                if dir_count == 4u64 {
-                    let m1: u32 = fresh | ((fresh & NIB_NOT_3) << 1u32)
-                    let m2: u32 = m1 | ((m1 & NIB_LOW_2) << 2u32)
-                    let win: u32 = m2 & (ALL_ONES ^ ((m2 & NIB_NOT_3) << 1u32))
-                    seen[p] = seen[p] | (((m2 & NIB_TOP) >> 3u32) * 15u32)
-                    cur[p] = win
-                    own[p] = own[p] | win
-                } else {
-                    let m1: u32 = fresh | ((fresh & BYTE_NOT_7) << 1u32)
-                    let m2: u32 = m1 | ((m1 & BYTE_LOW_6) << 2u32)
-                    let m3: u32 = m2 | ((m2 & BYTE_LOW_4) << 4u32)
-                    let win: u32 = m3 & (ALL_ONES ^ ((m3 & BYTE_NOT_7) << 1u32))
-                    seen[p] = seen[p] | (((m3 & BYTE_TOP) >> 7u32) * 255u32)
-                    cur[p] = win
-                    own[p] = own[p] | win
-                }
-            }
-            use_a = !use_a
-            fl = nl
+        if dir_count == 4u64 {
+            swar_bfs_grid4(fl, stride, pad_size, mut fa, mut fb, mut seen, mut cur, mut nxt, mut own)
+        } else {
+            swar_bfs_grid8(fl, stride, pad_size, mut fa, mut fb, mut seen, mut cur, mut nxt, mut own)
         }
-        reduce_swar_rows(width, height, stride, 0i16, 0i16, own, mut mnx, mut mxx, mut mny, mut mxy)
+        reduce_swar_rows(width, height, stride, 0i16, 0i16, own, mut mnx_arr[..], mut mxx_arr[..], mut mny_arr[..], mut mxy_arr[..])
         for j in 0u64..batch_len {
             let si: u64 = batch_start + j
             if si >= total { break }
@@ -329,10 +466,10 @@ priv fn run_grid_swar_bake(width: u64, height: u64, blocked: [u8], dir_count: u6
                 let slot: u64 = (base + d) << 2u64
                 let b: u64 = shift + d
                 if slot + 3u64 < bv_len && b < 32u64 {
-                    bv[slot] = mnx[b]
-                    bv[slot + 1u64] = mxx[b]
-                    bv[slot + 2u64] = mny[b]
-                    bv[slot + 3u64] = mxy[b]
+                    bv[slot] = mnx_arr[b]
+                    bv[slot + 1u64] = mxx_arr[b]
+                    bv[slot + 2u64] = mny_arr[b]
+                    bv[slot + 3u64] = mxy_arr[b]
                 }
             }
         }
@@ -393,22 +530,18 @@ pub fn bake_hex6_swar(radius: i64, blocked: [u8]) -> Vec<i16> fails { SearchErro
     let own_buf: Vec<u32> = Vec.filled<u32>(pad_size, 0u32)
     let front_a: Vec<i32> = Vec.filled<i32>(pad_size, 0i32)
     let front_b: Vec<i32> = Vec.filled<i32>(pad_size, 0i32)
-    let min_x: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MIN)
-    let max_x: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MAX)
-    let min_y: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MIN)
-    let max_y: Vec<i16> = Vec.filled<i16>(32u64, GB_EMPTY_MAX)
+    let mnx_arr: [i16; 32] = [GB_EMPTY_MIN; 32]
+    let mxx_arr: [i16; 32] = [GB_EMPTY_MAX; 32]
+    let mny_arr: [i16; 32] = [GB_EMPTY_MIN; 32]
+    let mxy_arr: [i16; 32] = [GB_EMPTY_MAX; 32]
     let bounds: Vec<i16> = init_empty_bounds(total, 6u64)
 
-    let seen: [u32] = seen_buf.view_of_mut()
-    let cur: [u32] = cur_buf.view_of_mut()
-    let nxt: [u32] = nxt_buf.view_of_mut()
-    let own: [u32] = own_buf.view_of_mut()
-    let fa: [i32] = front_a.view_of_mut()
-    let fb: [i32] = front_b.view_of_mut()
-    let mnx: [i16] = min_x.view_of_mut()
-    let mxx: [i16] = max_x.view_of_mut()
-    let mny: [i16] = min_y.view_of_mut()
-    let mxy: [i16] = max_y.view_of_mut()
+    let seen: [u32] = seen_buf.slice_mut(0u64, pad_size)
+    let cur: [u32] = cur_buf.slice_mut(0u64, pad_size)
+    let nxt: [u32] = nxt_buf.slice_mut(0u64, pad_size)
+    let own: [u32] = own_buf.slice_mut(0u64, pad_size)
+    let fa: [i32] = front_a.slice_mut(0u64, pad_size)
+    let fb: [i32] = front_b.slice_mut(0u64, pad_size)
     let bv: [i16] = bounds.view_of_mut()
     let orig_rad: i16 = (-radius).to_i16()
 
@@ -416,8 +549,9 @@ pub fn bake_hex6_swar(radius: i64, blocked: [u8]) -> Vec<i16> fails { SearchErro
     while batch_start < src_count {
         let rem_s: u64 = src_count - batch_start
         let batch_len: u64 = if 5u64 < rem_s { 5u64 } else { rem_s }
-        for i in 0u64..pad_size { seen[i] = bsv[i]; own[i] = 0u32 }
-        for i in 0u64..32u64 { mnx[i] = GB_EMPTY_MIN; mxx[i] = GB_EMPTY_MAX; mny[i] = GB_EMPTY_MIN; mxy[i] = GB_EMPTY_MAX }
+        for i in 0u64..pad_size { seen[i] = bsv[i] }
+        for i in 0u64..pad_size { own[i] = 0u32 }
+        for i in 0u64..32u64 { mnx_arr[i] = GB_EMPTY_MIN; mxx_arr[i] = GB_EMPTY_MAX; mny_arr[i] = GB_EMPTY_MIN; mxy_arr[i] = GB_EMPTY_MAX }
         let fl: u64 = 0u64
         for j in 0u64..batch_len {
             let s_pad: u64 = spv[batch_start + j].to_u64()
@@ -431,45 +565,8 @@ pub fn bake_hex6_swar(radius: i64, blocked: [u8]) -> Vec<i16> fails { SearchErro
             fl = swar_seed_nbr(s_pad + stride - 1u64, la, 16u32 << sh, mut seen, mut cur, mut own, mut fa, fl)
             fl = swar_seed_nbr(s_pad + stride, la, 32u32 << sh, mut seen, mut cur, mut own, mut fa, fl)
         }
-        let use_a: bool = true
-        while fl > 0u64 {
-            let nl: u64 = 0u64
-            for i in 0u64..fl {
-                let p: u64 = (if use_a { fa[i] } else { fb[i] }).to_u64()
-                let w: u32 = cur[p]
-                cur[p] = 0u32
-                if use_a {
-                    nl = swar_push_edge(p + 1u64, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p - stride + 1u64, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p - stride, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p - 1u64, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p + stride - 1u64, w, seen, mut nxt, mut fb, nl)
-                    nl = swar_push_edge(p + stride, w, seen, mut nxt, mut fb, nl)
-                } else {
-                    nl = swar_push_edge(p + 1u64, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p - stride + 1u64, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p - stride, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p - 1u64, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p + stride - 1u64, w, seen, mut nxt, mut fa, nl)
-                    nl = swar_push_edge(p + stride, w, seen, mut nxt, mut fa, nl)
-                }
-            }
-            for i in 0u64..nl {
-                let p: u64 = (if use_a { fb[i] } else { fa[i] }).to_u64()
-                let fresh: u32 = nxt[p]
-                nxt[p] = 0u32
-                let m1: u32 = fresh | ((fresh & HEX_NOT_5) << 1u32)
-                let m2: u32 = m1 | ((m1 & HEX_LOW_4) << 2u32)
-                let m3: u32 = m2 | ((m2 & HEX_LOW_2) << 4u32)
-                let win: u32 = m3 & (ALL_ONES ^ ((m3 & HEX_NOT_5) << 1u32))
-                seen[p] = seen[p] | (((m3 & HEX_TOP) >> 5u32) * 63u32)
-                cur[p] = win
-                own[p] = own[p] | win
-            }
-            use_a = !use_a
-            fl = nl
-        }
-        reduce_swar_rows(span, span, stride, orig_rad, orig_rad, own, mut mnx, mut mxx, mut mny, mut mxy)
+        swar_bfs_hex6(fl, stride, pad_size, mut fa, mut fb, mut seen, mut cur, mut nxt, mut own)
+        reduce_swar_rows(span, span, stride, orig_rad, orig_rad, own, mut mnx_arr[..], mut mxx_arr[..], mut mny_arr[..], mut mxy_arr[..])
         for j in 0u64..batch_len {
             let s_orig: u64 = sov[batch_start + j].to_u64()
             let base: u64 = s_orig * 6u64
@@ -477,10 +574,10 @@ pub fn bake_hex6_swar(radius: i64, blocked: [u8]) -> Vec<i16> fails { SearchErro
             for d in 0u64..6u64 {
                 let slot: u64 = (base + d) << 2u64
                 let b: u64 = shift + d
-                bv[slot] = mnx[b]
-                bv[slot + 1u64] = mxx[b]
-                bv[slot + 2u64] = mny[b]
-                bv[slot + 3u64] = mxy[b]
+                bv[slot] = mnx_arr[b]
+                bv[slot + 1u64] = mxx_arr[b]
+                bv[slot + 2u64] = mny_arr[b]
+                bv[slot + 3u64] = mxy_arr[b]
             }
         }
         batch_start += 5u64

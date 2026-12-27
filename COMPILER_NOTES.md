@@ -4,11 +4,11 @@ What actually happens when you try to make **100% safe Blood** (`caps: []`, zero
 
 We spent days profiling 14 real algorithms—R-Trees, A*, Hex flow fields, JPS+, Dijkstra, Tarjan SCC, Kruskal, Louvain, Felzenszwalb EDT, and Delaunay triangulation—using `blood profile --prove`, `--static --release`, `--asm --release`, and hardware performance counters (`blood bench --hw`). Everything below is grounded in disassembly and measured receipts on **Apple M2 Max (`blood 0.0.25` `#e480e909` and `0.0.20` `#9858feae`)** plus 5 additional ARM64 and `x86_64` machines ([CROSS_CPU_BENCHMARKS.md](CROSS_CPU_BENCHMARKS.md)).
 
-The short version: **Blood's LLVM backend is already fast, and its built-in profiler makes bottlenecks surprisingly easy to spot.** Most of the gap between naive Blood and hand-tuned C came down to three Blood-specific idioms—and once we fixed them, several kernels flipped from trailing Rust to beating both Rust and `clang -O3`.
+The short version: **Blood's LLVM backend is already fast, and its built-in profiler makes bottlenecks surprisingly easy to spot.** Most of the gap between naive Blood and hand-tuned C came down to four Blood-specific idioms—and once we fixed them, several kernels flipped from trailing Rust to beating both Rust and `clang -O3`.
 
 ---
 
-## 1. Four Codegen Case Studies
+## 1. Five Codegen Case Studies
 
 ### Case 1: Multi-Slice Register Spills (and How `--prove` Fixed Them)
 
@@ -27,8 +27,8 @@ if blocked.len < n || f.dist.len() < n || f.came_from.len() < n || f.queue.len()
 **The payoff:** Blood's zero-SMT BIR abstract interpreter + LLVM discharged almost every inner-loop bounds trap in 100% safe code:
 
 - `graph.dijkstra_run_into_m`: `4.6 KiB / 31 traps` → **`1.8 KiB / 0 traps`** (`1,856 B` on `0.0.25`, `1,984 B` on `0.0.20`)
-- `HexFlowField.compute_bfs`: **`1.6 KiB / 1 trap`** (`1,632 B`)
-- `knn1_slices_m`: **`1.4 KiB / 6 traps`** (`1,420 B`)
+- `search.hex_bfs_kernel`: `1.6 KiB / 256 B frame / 16 spills` → **`688 B / 64 B frame / 0 spills / 2 traps`** (after extracting a dedicated `@inline(never) @overflow(wrap)` slice kernel with hoisted bounds)
+- `spatial.knn1_slices_m`: **`1.7 KiB / 128 B frame / 5 spills / 10 traps`** (`1,772 B`)
 
 ---
 
@@ -40,7 +40,7 @@ if blocked.len < n || f.dist.len() < n || f.came_from.len() < n || f.queue.len()
 
 **The fix:** Hoist `let pv: [i32] = u.parent.view_of_mut()` **once** at the top of `UnionFind.union`, pass `mut pv` into an `@inline(always) priv fn find_in_slice`, and mark `UnionFind.union` `@inline(always)`.
 
-**The payoff:** In `bench/results/algos-paired.json` (`canary -0.88%, ok=true`), `union-find` jumped from `0.92×` Rust to **tying `clang -O3` (`0.98×`, `3.32` vs. `3.27 ms`, overlapping 95% CIs)** and **beating Rust (`1.09×`, `3.63 ms`) and Rust-chk (`1.15×`, `3.83 ms`)**. `kruskal` also rose to `1.02×` Rust on M2 Max (and `1.06×–1.14×` C / `1.24×–1.27×` Rust across all 4 Linux `x86_64` CPUs).
+**The payoff:** In `bench/results/algos-paired.json`, `union-find` jumped from `0.92×` Rust to **tying `clang -O3` (`0.97×`, `3.50` vs. `3.40 ms`, overlapping 95% CIs)** and **beating Rust (`1.08×`, `3.80 ms`) and Rust-chk (`1.16×`, `4.06 ms`)**. `kruskal` also rose to tie Rust (`1.02×`) and beat Rust-chk (`1.06×`) on M2 Max (and `1.06×–1.14×` C / `1.24×–1.27×` Rust across all 4 Linux `x86_64` CPUs).
 
 ---
 
@@ -64,13 +64,33 @@ if blocked.len < n || f.dist.len() < n || f.came_from.len() < n || f.queue.len()
 
 ---
 
+### Case 5: Zero-COW Inline Stack Queues & Zero-Spill Kernel Splits
+
+**The symptom:** Even after hoisting slice views, three hot kernels still paid unnecessary per-query overhead in `blood profile --static`:
+1. `FlatRTree.search_into` and `FlatRTree.run_knn1_m` borrowed reusable `Vec<u64>` / `Vec<f64>` scratch buffers from `FlatRTreeQuery`, triggering **2–5 per-query `__blood_buf_cow` uniqueness checks** and `320–384 B` stack frames.
+2. `GoalBoundsSWAR`'s monolithic BFS function (`5,568 B`, `480 B` frame, **`60` register spills**) mixed 4-way, 8-way, and hex-6 traversal modes inside one loop body, holding `goal-bounds-bake64` at `53.61 ms` (`0.59×` C).
+3. `spatial_par.sort_bucket_packed` allocated **48 heap histogram `Vec<u32>`s** across 16 parallel tasks (`1024 + 512 + 512` elements each).
+
+**The fix:**
+- Replace small bounded scratch `Vec`s with **inline fixed-size stack arrays** (`[u64; 256]` for `search_into`/`collides`, `[u64; 104]`/`[f64; 104]`/`[u8; 104]` for `k=1` kNN, `[u32; 1024]`/`[u32; 512]` in `spatial_par`, `[i16; 32]` bounds in `GoalBoundsSWAR`) backed by `@cold` heap fallbacks whenever tree depth exceeds the stack budget.
+- Split multi-mode BFS bodies into dedicated `@inline(never)` slice kernels (`swar_bfs_grid4`, `swar_bfs_grid8`, `swar_bfs_hex6`, `hex_bfs_kernel`) with `@inline(always)` single-direction relax helpers and hoist `stride` / `use_a` invariants outside the inner loop.
+- Replace an extra `select_min_to_target` pass in `FlatRTree` kNN with O(1) single-pass `best_idx` tracking and immediate `d2 == 0.0` leaf exit (mirrored verbatim into `bench/c/rtree_bench.c` and `bench/rust/main.rs` to preserve peer parity).
+
+**The payoff (verified by `blood profile --static --release` & 51-round M2 Max receipts):**
+- `FlatRTree.search_into`: `320 B` frame → **`1,148 B / frame=0B / 0 spills`**; `search-into-uniform-100K` now **beats `clang -O3` (`1.05×`, `2.15` vs. `2.26 ms`, disjoint 95% CIs)** and ties `rustc -O` (`1.02×`).
+- `FlatRTree.run_knn1_m`: `384 B` frame → **`1,908 B / frame=0B / 5 spills`**; `knn-into-uniform-1M-k1` dropped `1.95 → 1.89 ms` and `knn-into-line-1M-k20` dropped `17.38 → 16.32 ms`.
+- `GoalBoundsSWAR`: `5,568 B / 480 B frame / 60 spills` → `swar_bfs_grid4` **`1,088 B / 48 B frame / 0 spills`** + `swar_wave4` **`1,344 B / 80 B frame / 0 spills`**; **`goal-bounds-bake64` jumped `+33%` (`53.61 → 40.21 ms`, allocs `14 → 10`)**, rising from `0.59×` C to **`0.79×` C, `0.97×` Rust, and `1.00×` tie with `rust-chk` (`40.13 ms`)**.
+- `spatial_par`: eliminated 48 parallel heap allocations; `build-uniform-1M` dropped below `10 ms` to **`9.85 ms`** (`2.43×` seq Blood, `1.85×` 1T C) and passes `blood test --release --tsan spatial_par` data-race-free.
+
+---
+
 ## 2. What Changed From `blood 0.0.20` to `0.0.25`
 
 Upgrading `blood-algos` from `0.0.20` to `0.0.25` required **zero source edits**—both versions pass all 52 tests, 0-finding lint, and byte-for-byte identical C FFI header generation in CI. Underneath, four real compiler improvements showed up immediately in our measurements:
 
 1. **`std.f64.max` `@budget` inlining bug fixed:** On `0.0.20`, `std.f64.max` carried both `@inline` and `@budget(max_heap_allocs: 0)`. Because `@budget` suppressed inlining, calling `std.f64.max` in `FlatRTree.axis_d` regressed `knn1_uniform_100k` retired instructions by **`+48%`** (`1.56M → 2.31M`). Anomaly removed `@budget` from `std.f64.max` by `0.0.24`/`0.0.25` (though it still lowers through branchy NaN/bit checks rather than ARM64 `fmaxnm`).
 2. **Linux `std.rt` LeakSanitizer pool leak fixed:** On Linux `x86_64`, `blood 0.0.20 --asan` tripped LSan inside two upstream scheduler worker-slot allocations (`std.rt.pool_start_init_body` and `std.rt.pool_init_slot_with`, `73,728 B` each). Both are fixed in `0.0.24`/`0.0.25`, which pass `52/52` tests with **zero LSan suppressions** on bare-metal Linux and GitHub Actions CI. (`scripts/verify_all.sh` keeps a 2-symbol Linux-only suppression strictly scoped to `0.0.20`.)
-3. **Lower trap density and smaller `spatial_par` code:** Every release binary dropped traps on `0.0.25` (`-26` to `-193` traps), and `bench_rtree_par` shrank by **`-48.7 KiB`** (`472.1 → 423.4 KiB`).
+3. **Lower trap density and smaller `spatial_par` code:** Every release binary dropped traps on `0.0.25` (`-18` to `-193` traps), and `bench_rtree_par` shrank by **`-48.8 KiB`** (`471.9 → 423.1 KiB`).
 4. **2-stage PGO build regression fixed:** On `0.0.20`, mixed PGO slowed `build-uniform-1M` by `6%–8%`. On `0.0.25`, `--lto full --pgo` wins **`+15%–25%`** across all 6 tested CPUs.
 5. **Automatic native x86_64 AVX2/FMA emission:** On Linux `x86_64`, `blood 0.0.25 build --release --lto thin` emits **`1,189` AVX2/FMA (`ymm`) instructions** in `bench_rtree` with no `--cpu` flag (`clang 18 -march=native`: `228–269`; `rustc -C target-cpu=native`: `1,199–1,709`).
 
@@ -84,40 +104,41 @@ Upgrading `blood-algos` from `0.0.20` to `0.0.25` required **zero source edits**
 |---|---:|---:|---:|---|
 | `core` | — | **75.2%** (`159 / 48`) | **75.2%** (`163 / 48`) | +4 proved sites on `0.0.25`; `.slice_mut` in radix permutations |
 | `grids` | 54.3% (`87 / 64`) | **84.9%** (`131 / 24`) | **84.9%** (`131 / 24`) | +30.6 pp from hoisted EDT envelope bounds |
-| `spatial` | 51.6% (`294 / 269`) | **73.0%** (`514 / 207`) | **73.2%** (`521 / 206`) | +21.6 pp; +7 proved / -1 checked on `0.0.25` |
-| `search` | 54.1% | **80.5%** (`737 / 258`) | **80.7%** (`740 / 257`) | +26.6 pp across A*, HexFlow, JPS+, SWAR |
+| `spatial` | 51.6% (`294 / 269`) | **72.0%** (`562 / 229`) | **72.2%** (`569 / 228`) | +20.6 pp; inline stack fast paths + `@cold` heap fallbacks (+7 proved on `0.0.25`) |
+| `search` | 54.1% | **78.8%** (`658 / 271`) | **78.9%** (`661 / 270`) | +24.8 pp across A*, split HexFlow/SWAR kernels, JPS+ |
 | `graph` | 46.5% | **91.1%** (`368 / 43`) | **91.1%** (`377 / 43`) | +44.6 pp; +9 proved sites on `0.0.25` |
 | `geo` | 66.1% (`207 / 120`) | **86.4%** (`326 / 58`) | **86.4%** (`328 / 58`) | +20.3 pp across Delaunay & exact-BigInt verifier |
-| `spatial_par` | 0.0% (`0 / 0`) | **97.4%** (`42 / 1`) | **97.4%** (`42 / 1`) | Extracting pure stage fns out of `needs { Tasks }` unlocked proofs (`4` effectful entrypoints still skipped) |
+| `spatial_par` | 0.0% (`0 / 0`) | **97.4%** (`39 / 1`) | **97.4%** (`39 / 1`) | Pure stage extraction + stack `[u32; 1024]` histograms (`4` effectful entrypoints still skipped) |
 
 ### Release Trap Census (`blood profile <bin>.main --static --release`)
 
 | Binary | `blood 0.0.20` Code / Traps | `blood 0.0.25` Code / Traps | Release Binary Size (`0.0.25 --lto thin`, `stat`) |
 |---|---|---|---|
-| `bench_rtree` | `273.9 KiB` / `762` traps (`18.1%`) | `283.1 KiB` / **`736` traps** (`17.4%`) | **`309.8 KiB`** mac (`317,208 B`) · **`402.3 KiB`** lin (`411,992 B`; Rust lin `2.18 MiB`) |
-| `bench_algos` | `214.8 KiB` / `578` traps (`15.9%`) | `221.5 KiB` / **`544` traps** (`14.9%`) | **`245.2 KiB`** mac (`251,064 B`) · **`314.3 KiB`** lin (`321,880 B`) |
-| `bench_wave4` | `234.6 KiB` / `593` traps (`15.7%`) | `231.3 KiB` / **`526` traps** (`14.2%`) | **`261.3 KiB`** mac (`267,608 B`) · **`334.3 KiB`** lin (`342,360 B`) |
-| `bench_rtree_par` | `472.1 KiB` / `1,031` traps (`12.5%`) | **`423.4 KiB`** / **`838` traps** (`11.2%`) | **`440.5 KiB`** mac (`451,100 B`) · **`570.4 KiB`** lin (`584,096 B`) |
+| `bench_rtree` | `278.1 KiB` / `783` traps (`18.4%`) | `287.2 KiB` / **`763` traps** (`17.8%`) | **`325.9 KiB`** mac (`333,736 B`) · **`402.3 KiB`** lin (`411,992 B`; Rust lin `2.18 MiB`) |
+| `bench_algos` | `215.3 KiB` / `578` traps (`15.9%`) | `223.2 KiB` / **`560` traps** (`15.2%`) | **`245.2 KiB`** mac (`251,080 B`) · **`314.3 KiB`** lin (`321,880 B`) |
+| `bench_wave4` | `239.3 KiB` / `642` traps (`16.8%`) | `235.3 KiB` / **`575` traps** (`15.3%`) | **`261.3 KiB`** mac (`267,608 B`) · **`334.3 KiB`** lin (`342,360 B`) |
+| `bench_rtree_par` | `471.9 KiB` / `1,031` traps (`12.5%`) | **`423.1 KiB`** / **`838` traps** (`11.2%`) | **`440.5 KiB`** mac (`451,100 B`) · **`570.4 KiB`** lin (`584,096 B`) |
 | `libblood_algos_ffi` | `caps: []`, `0 std.Unsafe` | byte-identical `.h` header | **`229.3 KiB`** `.dylib` (`234,773 B`) · **`214.1 KiB`** `.so` (`219,248 B`) |
 
 ---
 
 ## 4. LTO and 2-Stage PGO (`bench/results/toolchain-pgo.json`)
 
-Reproducible via `bun bench/run_pgo_matrix.ts toolchain-pgo --rounds 51` (**`canary -0.79%, ok=true`**, `7/7 EXACT` on Apple M2 Max `blood 0.0.25`). PGO training runs at `N = 1,000,000` (`2` build reps + `3` `knn1` + `2` `knn100` for `bench_rtree`, and `3` reps across all 8 modes for `bench_algos`):
+Reproducible via `bun bench/run_pgo_matrix.ts toolchain-pgo --rounds 51` (**`canary -1.92%, ok=true`**, `7/7 EXACT` on Apple M2 Max `blood 0.0.25`, now including `--lto off` alongside `thin`, `full`, `thin_pgo`, and `full_pgo`). PGO training runs at `N = 1,000,000` (`2` build reps + `3` `knn1` + `2` `knn100` for `bench_rtree`, and `3` reps across all 8 modes for `bench_algos`):
 
-| Workload | `--lto thin` | `--lto full` | `--lto thin --pgo` | `--lto full --pgo` | Disjoint-CI Verdict vs `thin` |
-|---|---:|---:|---:|---:|---|
-| `build-uniform-1M` | 24.28 ms `[24.09..24.42]` | **19.55 ms** `[19.41..19.97]` | **21.76 ms** `[21.32..22.19]` | **19.46 ms** `[19.29..19.76]` | **All 3 win (`1.24×` / `1.12×` / `1.25×`)** |
-| `knn-into-uniform-1M-k1` | 1.95 ms `[1.93..1.98]` | 2.00 ms `[1.97..2.05]` | 1.95 ms `[1.94..1.97]` | 2.02 ms `[2.00..2.05]` | `full`/`thin_pgo` tie; `full_pgo` `0.96×` |
-| `knn-into-line-1M-k100` | 32.90 ms `[32.72..33.11]` | 33.07 ms `[32.81..33.41]` | **31.33 ms** `[31.15..31.73]` | 32.59 ms `[32.46..33.21]` | **`thin_pgo` wins (`1.05×`)**; others tie |
-| `astar-radix` | 0.43 ms `[0.43..0.44]` | 0.45 ms `[0.45..0.46]` | 0.43 ms `[0.42..0.43]` | 0.43 ms `[0.42..0.43]` | `full` `0.95×`; PGO ties |
-| `hex-bfs` | 0.24 ms `[0.24..0.25]` | 0.24 ms `[0.24..0.24]` | 0.25 ms `[0.24..0.25]` | 0.24 ms `[0.24..0.25]` | All 3 tie |
-| `dijkstra` | 3.85 ms `[3.79..3.93]` | **3.57 ms** `[3.53..3.60]` | 3.87 ms `[3.82..3.97]` | **3.61 ms** `[3.55..3.65]` | **`full` (`1.08×`) & `full_pgo` (`1.07×`) win** |
-| `kruskal` | 2.70 ms `[2.67..2.72]` | 2.66 ms `[2.63..2.68]` | 2.66 ms `[2.62..2.69]` | **2.64 ms** `[2.61..2.67]` | **`full_pgo` wins (`1.02×`)**; others tie |
+| Workload | `--lto off` | `--lto thin` | `--lto full` | `--lto thin --pgo` | `--lto full --pgo` | Disjoint-CI Verdict vs `thin` |
+|---|---:|---:|---:|---:|---:|---|
+| `build-uniform-1M` | 24.26 ms `[23.57..25.32]` | 25.36 ms `[24.50..25.78]` | **20.27 ms** `[19.41..21.12]` | **22.30 ms** `[21.51..23.49]` | **20.59 ms** `[19.66..21.22]` | `off` ties; `full` (**`1.25×`**), `thin_pgo` (`1.14×`), `full_pgo` (**`1.23×`**) win |
+| `knn-into-uniform-1M-k1` | 2.06 ms `[2.02..2.15]` | 1.96 ms `[1.89..2.06]` | 1.92 ms `[1.89..1.99]` | 1.89 ms `[1.85..1.94]` | 1.89 ms `[1.86..1.97]` | All tie `thin`; `thin_pgo` beats `off` (**`1.09×`**) |
+| `knn-into-line-1M-k100` | 35.96 ms `[35.45..36.44]` | 34.62 ms `[33.74..35.42]` | 34.54 ms `[33.92..35.04]` | **32.64 ms** `[31.57..33.68]` | 34.21 ms `[33.13..34.45]` | **`thin_pgo` wins (`1.06×` vs `thin`, `1.10×` vs `off`)**; `off` loses `0.96×` |
+| `astar-radix` | 0.44 ms `[0.43..0.44]` | 0.42 ms `[0.42..0.43]` | 0.42 ms `[0.41..0.42]` | 0.42 ms `[0.41..0.42]` | 0.42 ms `[0.41..0.42]` | `off` `0.97×`; all LTO/PGO profiles tie |
+| `hex-bfs` | 0.24 ms `[0.24..0.25]` | 0.25 ms `[0.25..0.25]` | 0.25 ms `[0.24..0.25]` | **0.24 ms** `[0.23..0.24]` | 0.25 ms `[0.24..0.25]` | **`thin_pgo` wins (`1.05×`)**; `off`/`full`/`full_pgo` tie |
+| `dijkstra` | 3.82 ms `[3.78..3.89]` | 3.81 ms `[3.75..3.87]` | **3.57 ms** `[3.54..3.64]` | 3.87 ms `[3.84..3.92]` | **3.62 ms** `[3.57..3.68]` | **`full` (`1.07×`) & `full_pgo` (`1.05×`) win**; `off` ties |
+| `kruskal` | 2.69 ms `[2.67..2.73]` | 2.71 ms `[2.68..2.78]` | 2.65 ms `[2.64..2.69]` | 2.66 ms `[2.63..2.69]` | **2.63 ms** `[2.61..2.66]` | **`full_pgo` wins (`1.03×`)**; others tie |
 
-- **Smaller binaries too:** `--lto full --pgo` shrinks `bench_rtree` by `-16.0 KiB` (`317,213 → 300,817 B`) and `bench_algos` by `-32.1 KiB` (`251,069 → 218,177 B`).
-- **ARM64 vs. x86_64 split:** On Apple Silicon (`M2 Max`, `M3 Max`), `--lto full` carries almost the entire `+15%–24%` build gain. On all four Intel `x86_64` CPUs, `--lto full` is `1.00×` while 2-stage `--pgo` carries **`+16%–22%`** on `build-uniform-1M` and **`+4%–7%`** on `knn-into-line-1M-k100` ([CROSS_CPU_BENCHMARKS.md](CROSS_CPU_BENCHMARKS.md#2-lto-and-2-stage-pgo-matrix-66-green-canaries)).
+- **Smaller binaries too:** `--lto full --pgo` shrinks `bench_rtree` by `-32.2 KiB` vs `thin` (`333,741 → 300,817 B`, `-49.7 KiB` vs `off` `351,692 B`) and `bench_algos` by `-32.1 KiB` (`251,085 → 218,193 B`).
+- **Why `--lto off` belongs in the matrix:** On Apple Silicon, `--lto off` already ties `--lto thin` on `build-uniform-1M` (`24.26` vs. `25.36 ms`), `hex-bfs` (`0.24` vs. `0.25 ms`), `dijkstra`, and `kruskal` while compiling faster—whereas `--lto full` is where Apple Silicon unlocks the big `build-uniform-1M` (`1.25×`) and `dijkstra` (`1.07×`) cross-module wins.
+- **ARM64 vs. x86_64 split:** On Apple Silicon (`M2 Max`, `M3 Max`), `--lto full` carries almost the entire `+15%–25%` build gain. On all four Intel `x86_64` CPUs, `--lto full` is `1.00×` while 2-stage `--pgo` carries **`+16%–22%`** on `build-uniform-1M` and **`+4%–7%`** on `knn-into-line-1M-k100` ([CROSS_CPU_BENCHMARKS.md](CROSS_CPU_BENCHMARKS.md#2-lto-and-2-stage-pgo-matrix-66-green-canaries)).
 - **Tooling gotcha:** Blood `--pgo=generate` emits LLVM raw profile format v10. Homebrew LLVM 22+ rejects v10 (`expected version = 11`), whereas Apple `xcrun llvm-profdata` and Ubuntu `llvm-profdata-18` merge it cleanly (`bench/run_pgo_matrix.ts` detects both automatically).
 
 ---
@@ -145,12 +166,13 @@ We audited our graph implementations directly against upstream `pkg/graph/{topo_
 
 Every dead end taught us something concrete about either the compiler or the hardware:
 
-1. **Explicit `std.simd.f64x2` in `FlatRTree.run_knn_heap`:** Cut cycles `-3.1%` on `knn100_line_100k`, but retired **`+3.90%` more instructions** (`20.20M → 20.98M`) and regressed `line k=100` `p99` by **`+21.2%`** (`37.28 → 45.17 ms`) due to per-load slice bounds checks and `to_array` lane-extraction round-trips.
-2. **Sequential 1024-bucket MSB Hilbert sort:** `+12.4% / +13.1%` slower (`18.65M → 40.84M` instructions from histogram clears).
-3. **Quantized `f32` internal R-Tree bounds:** Slowed `build` by `+20.9% / +19.9%` (`+6.70%` instructions) and didn't speed up `line k=100`—1M internal nodes already fit Apple M2 Max's 16 MiB L2.
-4. **Rem's single-array Union-Find:** `+46.9%` slower (`3.99 → 5.86 ms`) than two-array path-halving + rank.
-5. **Co-permuting `key_a`/`key_b` inside `radix_sort_u32_perm`:** Saved `-3.5%` instructions at `N=100K`, but added `+8 MiB` working set at `N=1M`, regressing `build-uniform-1M`.
-6. **Zero-SMT BIR proof ceiling (`#1478`):** Indirect-index loops (permutation scatters in `radix_sort_u32_perm`, tree level pointers in `FlatRTree`) account for the remaining `3%–27%` unchecked loop sites until Blood's opt-in SMT backend lands.
+1. **Explicit `std.simd.f64x2` and `std.simd.f64x4` `.bitmask()` in `FlatRTree`:** `f64x2` in `run_knn_heap` retired `+3.90%` more instructions (`20.20M → 20.98M`) and regressed `line k=100` `p99` by `+21.2%` (`37.28 → 45.17 ms`). Later testing `std.simd.f64x4` (`load_slice` + `.bitmask()`) inside `search_into_slices` and `knn1_slices_m` compiled cleanly and matched bit-exact checksums, but regressed ARM64 NEON latency by **`-26%` on 1M box search** (`7.67 → 9.68 ms`) and **`-19%` on 100K kNN1** (`1.51 → 1.80 ms`) because NEON has no native `vmovmskpd` and each 4-lane load still carried slice bounds checks.
+2. **Full 16-child descending insertion sort in `FlatRTree` kNN & `[u32; 128]` packed search queue:** Sorting all 16 children per internal node slowed `100K` uniform `k=1` by `+33%` (`1.51 → 2.01 ms`) because upper levels prune 13+ children after the first leaf; O(1) single-pass `best_idx` tracking beat full sorting across both uniform and clustered distributions. Bit-packing `[u32; 128]` queue entries also lost (`8.46` vs. `6.90–7.67 ms`) to plain `[u64; 256]` stack arrays due to shift/mask overhead.
+3. **Sequential 1024-bucket MSB Hilbert sort:** `+12.4% / +13.1%` slower (`18.65M → 40.84M` instructions from histogram clears).
+4. **Quantized `f32` internal R-Tree bounds:** Slowed `build` by `+20.9% / +19.9%` (`+6.70%` instructions) and didn't speed up `line k=100`—1M internal nodes already fit Apple M2 Max's 16 MiB L2.
+5. **Rem's single-array Union-Find:** `+46.9%` slower (`3.99 → 5.86 ms`) than two-array path-halving + rank.
+6. **Co-permuting `key_a`/`key_b` inside `radix_sort_u32_perm`:** Saved `-3.5%` instructions at `N=100K`, but added `+8 MiB` working set at `N=1M`, regressing `build-uniform-1M`.
+7. **Zero-SMT BIR proof ceiling (`#1478`):** Indirect-index loops (permutation scatters in `radix_sort_u32_perm`, tree level pointers in `FlatRTree`) account for the remaining `3%–28%` unchecked loop sites until Blood's opt-in SMT backend lands.
 
 ---
 

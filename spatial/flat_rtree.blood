@@ -62,7 +62,7 @@ priv fn pow_u64(base: u64, exp: u64) -> u64 {
     out
 }
 
-@inline
+@inline(always) @overflow(wrap)
 priv fn select_min_to_target(mut pos: [u64], mut dist: [f64], mut lvl: [u8], start: u64, target: u64) {
     let best: u64 = target
     let best_val: f64 = dist[target]
@@ -487,7 +487,7 @@ priv fn search_m(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_m
     out
 }
 
-@overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn search_into_slices(
     bx0: [f64],
     by0: [f64],
@@ -578,8 +578,8 @@ priv fn search_into_slices(
     out_count
 }
 
-/// Zero-allocation box query writing matching item IDs into `out`. Returns match count.
-pub fn FlatRTree.search_into(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64, mut out: [i32]) -> u64 {
+@cold
+priv fn FlatRTree.search_into_heap_queue(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64, mut out: [i32]) -> u64 {
     search_into_slices(
         t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
         t.indices.view_of(), t.level_bounds.view_of(),
@@ -589,18 +589,42 @@ pub fn FlatRTree.search_into(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max
     )
 }
 
-@overflow(wrap)
-pub fn FlatRTree.collides(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64) -> bool {
-    if t.num_items == 0u64 || !(q_min_x <= q_max_x && q_min_y <= q_max_y) { return false }
-    let bx0: [f64] = t.bx0.view_of()
-    let by0: [f64] = t.by0.view_of()
-    let bx1: [f64] = t.bx1.view_of()
-    let by1: [f64] = t.by1.view_of()
-    let indices: [i32] = t.indices.view_of()
-    let bounds: [u64] = t.level_bounds.view_of()
+/// Zero-allocation box query writing matching item IDs into `out`. Returns match count.
+/// Uses an inline `[u64; 256]` stack queue on standard trees to avoid per-query COW checks on `t.queue`.
+pub fn FlatRTree.search_into(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64, mut out: [i32]) -> u64 {
+    let need: u64 = t.level_bounds.len() * t.node_size * 2u64 + 4u64
+    if need <= 256u64 {
+        let stack_q: [u64; 256] = [0u64; 256]
+        return search_into_slices(
+            t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+            t.indices.view_of(), t.level_bounds.view_of(),
+            t.num_items, t.node_size,
+            q_min_x, q_min_y, q_max_x, q_max_y,
+            mut stack_q[..], mut out,
+        )
+    }
+    t.search_into_heap_queue(q_min_x, q_min_y, q_max_x, q_max_y, mut out)
+}
+
+@inline(always) @overflow(wrap)
+priv fn collides_slices(
+    bx0: [f64],
+    by0: [f64],
+    bx1: [f64],
+    by1: [f64],
+    indices: [i32],
+    bounds: [u64],
+    num_items: u64,
+    node_size: u64,
+    q_min_x: f64,
+    q_min_y: f64,
+    q_max_x: f64,
+    q_max_y: f64,
+    mut queue: [u64],
+) -> bool {
+    if num_items == 0u64 || !(q_min_x <= q_max_x && q_min_y <= q_max_y) { return false }
     let total: u64 = bx0.len
     assert bounds.len > 0u64 && by0.len == total && bx1.len == total && by1.len == total && indices.len == total
-    let queue: [u64] = t.queue.view_of_mut()
     assert queue.len >= 2u64
     let top: u64 = bounds.len - 1u64
     let q_top: u64 = 2u64
@@ -611,7 +635,7 @@ pub fn FlatRTree.collides(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x:
         let level: u64 = queue[q_top]
         q_top -= 1u64
         let node_pos: u64 = queue[q_top]
-        let raw_end: u64 = node_pos + t.node_size
+        let raw_end: u64 = node_pos + node_size
         let b_lim: u64 = bounds[level]
         let lim: u64 = if b_lim < total { b_lim } else { total }
         let end: u64 = if raw_end < lim { raw_end } else { lim }
@@ -633,6 +657,32 @@ pub fn FlatRTree.collides(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x:
         }
     }
     false
+}
+
+@cold
+priv fn FlatRTree.collides_heap_queue(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64) -> bool {
+    collides_slices(
+        t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+        t.indices.view_of(), t.level_bounds.view_of(),
+        t.num_items, t.node_size,
+        q_min_x, q_min_y, q_max_x, q_max_y,
+        mut t.queue.view_of_mut(),
+    )
+}
+
+pub fn FlatRTree.collides(mut t: FlatRTree, q_min_x: f64, q_min_y: f64, q_max_x: f64, q_max_y: f64) -> bool {
+    let need: u64 = t.level_bounds.len() * t.node_size * 2u64 + 4u64
+    if need <= 256u64 {
+        let stack_q: [u64; 256] = [0u64; 256]
+        return collides_slices(
+            t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+            t.indices.view_of(), t.level_bounds.view_of(),
+            t.num_items, t.node_size,
+            q_min_x, q_min_y, q_max_x, q_max_y,
+            mut stack_q[..],
+        )
+    }
+    t.collides_heap_queue(q_min_x, q_min_y, q_max_x, q_max_y)
 }
 
 /// Zero-allocation kNN writing nearest item IDs into `out`. Returns count written.
@@ -956,6 +1006,7 @@ priv fn knn1_slices_m(
                         max_d2 = d2
                         nearest = indices[pos]
                         win_pos = pos
+                        if max_d2 == 0.0 && mut_mode != 4u8 { break }
                     }
                 }
                 continue
@@ -966,6 +1017,8 @@ priv fn knn1_slices_m(
             let lim: u64 = if lvl_b < total { lvl_b } else { total }
             let end: u64 = if raw_end < lim { raw_end } else { lim }
             let child_lvl: u8 = (lvl - 1u64).to_u8()
+            let best_idx: u64 = start
+            let best_d2: f64 = std.f64.INFINITY
             for pos in node_pos..end {
                 let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
                 let dx2: f64 = dx * dx
@@ -973,6 +1026,10 @@ priv fn knn1_slices_m(
                 let dy: f64 = axis_d(by0[pos], by1[pos], qy)
                 let d2: f64 = dx2 + dy * dy
                 if d2 < max_d2 || (nearest < 0i32 && d2 <= max_d2) {
+                    if d2 < best_d2 {
+                        best_d2 = d2
+                        best_idx = sp
+                    }
                     k_pos[sp] = indices[pos].to_u64()
                     k_dst[sp] = d2
                     k_lvl[sp] = child_lvl
@@ -981,13 +1038,17 @@ priv fn knn1_slices_m(
             }
             let count: u64 = sp - start
             if count > 1u64 {
-                let limit_p: u64 = if lvl <= 1u64 {
-                    if count - 1u64 < 3u64 { count - 1u64 } else { 3u64 }
-                } else {
-                    1u64
+                let top_i: u64 = sp - 1u64
+                if best_idx != top_i {
+                    let tp: u64 = k_pos[best_idx]; let td: f64 = k_dst[best_idx]; let tl: u8 = k_lvl[best_idx]
+                    k_pos[best_idx] = k_pos[top_i]; k_dst[best_idx] = k_dst[top_i]; k_lvl[best_idx] = k_lvl[top_i]
+                    k_pos[top_i] = tp; k_dst[top_i] = td; k_lvl[top_i] = tl
                 }
-                for p in 0u64..limit_p {
-                    select_min_to_target(mut k_pos, mut k_dst, mut k_lvl, start, sp - 1u64 - p)
+                if lvl <= 1u64 && count > 2u64 {
+                    let extra: u64 = if count - 2u64 < 2u64 { count - 2u64 } else { 2u64 }
+                    for p in 1u64..(1u64 + extra) {
+                        select_min_to_target(mut k_pos, mut k_dst, mut k_lvl, start, top_i - p)
+                    }
                 }
             }
         }
@@ -1002,7 +1063,8 @@ priv fn knn1_slices_m(
     (1u64, false)
 }
 
-priv fn FlatRTree.run_knn1_m(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, mut out: [i32], mut_mode: u8) -> (u64, bool) {
+@cold
+priv fn FlatRTree.run_knn1_heap_stack(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, mut out: [i32], mut_mode: u8) -> (u64, bool) {
     let k_cap: u64 = t.knn_pos.len()
     knn1_slices_m(
         t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
@@ -1011,6 +1073,23 @@ priv fn FlatRTree.run_knn1_m(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f6
         mut t.knn_pos.slice_mut(0u64, k_cap), mut t.knn_dist.slice_mut(0u64, k_cap), mut t.knn_lvl.slice_mut(0u64, k_cap),
         mut out, mut_mode,
     )
+}
+
+priv fn FlatRTree.run_knn1_m(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, mut out: [i32], mut_mode: u8) -> (u64, bool) {
+    let need: u64 = t.level_bounds.len() * t.node_size + 4u64
+    if need <= 104u64 {
+        let s_pos: [u64; 104] = [0u64; 104]
+        let s_dst: [f64; 104] = [0.0; 104]
+        let s_lvl: [u8; 104] = [0u8; 104]
+        return knn1_slices_m(
+            t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+            t.indices.view_of(), t.level_bounds.view_of(),
+            t.num_items, t.node_size, qx, qy, max_d2_init,
+            mut s_pos[..], mut s_dst[..], mut s_lvl[..],
+            mut out, mut_mode,
+        )
+    }
+    t.run_knn1_heap_stack(qx, qy, max_d2_init, mut out, mut_mode)
 }
 
 @overflow(wrap)
@@ -1088,6 +1167,8 @@ priv fn knn_small_slices(
         let lim: u64 = if lvl_b < total { lvl_b } else { total }
         let end: u64 = if raw_end < lim { raw_end } else { lim }
         let child_lvl: u8 = (lvl - 1u64).to_u8()
+        let best_idx: u64 = start
+        let best_d2: f64 = std.f64.INFINITY
         for pos in node_pos..end {
             let dx: f64 = axis_d(bx0[pos], bx1[pos], qx)
             let dx2: f64 = dx * dx
@@ -1095,6 +1176,10 @@ priv fn knn_small_slices(
             let dy: f64 = axis_d(by0[pos], by1[pos], qy)
             let d2: f64 = dx2 + dy * dy
             if d2 <= max_d2 && (k_count < cap || d2 < max_d2) {
+                if d2 < best_d2 {
+                    best_d2 = d2
+                    best_idx = sp
+                }
                 k_pos[sp] = indices[pos].to_u64()
                 k_dst[sp] = d2
                 k_lvl[sp] = child_lvl
@@ -1103,13 +1188,17 @@ priv fn knn_small_slices(
         }
         let count: u64 = sp - start
         if count > 1u64 {
-            let limit_p: u64 = if lvl <= 1u64 {
-                if count - 1u64 < 3u64 { count - 1u64 } else { 3u64 }
-            } else {
-                1u64
+            let top_i: u64 = sp - 1u64
+            if best_idx != top_i {
+                let tp: u64 = k_pos[best_idx]; let td: f64 = k_dst[best_idx]; let tl: u8 = k_lvl[best_idx]
+                k_pos[best_idx] = k_pos[top_i]; k_dst[best_idx] = k_dst[top_i]; k_lvl[best_idx] = k_lvl[top_i]
+                k_pos[top_i] = tp; k_dst[top_i] = td; k_lvl[top_i] = tl
             }
-            for p in 0u64..limit_p {
-                select_min_to_target(mut k_pos, mut k_dst, mut k_lvl, start, sp - 1u64 - p)
+            if lvl <= 1u64 && count > 2u64 {
+                let extra: u64 = if count - 2u64 < 2u64 { count - 2u64 } else { 2u64 }
+                for p in 1u64..(1u64 + extra) {
+                    select_min_to_target(mut k_pos, mut k_dst, mut k_lvl, start, top_i - p)
+                }
             }
         }
     }
@@ -1127,7 +1216,8 @@ priv fn knn_small_slices(
     (k_count, false)
 }
 
-priv fn FlatRTree.run_knn_small(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, cap: u64, mut out: [i32]) -> (u64, bool) {
+@cold
+priv fn FlatRTree.run_knn_small_heap_stack(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, cap: u64, mut out: [i32]) -> (u64, bool) {
     let k_cap: u64 = t.knn_pos.len()
     knn_small_slices(
         t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
@@ -1136,6 +1226,25 @@ priv fn FlatRTree.run_knn_small(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init:
         mut t.knn_pos.slice_mut(0u64, k_cap), mut t.knn_dist.slice_mut(0u64, k_cap), mut t.knn_lvl.slice_mut(0u64, k_cap),
         mut t.k_dist.slice_mut(0u64, cap), mut t.k_id.slice_mut(0u64, cap), mut out,
     )
+}
+
+priv fn FlatRTree.run_knn_small(mut t: FlatRTree, qx: f64, qy: f64, max_d2_init: f64, cap: u64, mut out: [i32]) -> (u64, bool) {
+    let need: u64 = t.level_bounds.len() * t.node_size + 4u64
+    if need <= 128u64 && cap <= 32u64 {
+        let s_pos: [u64; 128] = [0u64; 128]
+        let s_dst: [f64; 128] = [0.0; 128]
+        let s_lvl: [u8; 128] = [0u8; 128]
+        let td: [f64; 32] = [0.0; 32]
+        let ti: [i32; 32] = [0i32; 32]
+        return knn_small_slices(
+            t.bx0.view_of(), t.by0.view_of(), t.bx1.view_of(), t.by1.view_of(),
+            t.indices.view_of(), t.level_bounds.view_of(),
+            t.num_items, t.node_size, qx, qy, max_d2_init, cap,
+            mut s_pos[..], mut s_dst[..], mut s_lvl[..],
+            mut td[..], mut ti[..], mut out,
+        )
+    }
+    t.run_knn_small_heap_stack(qx, qy, max_d2_init, cap, mut out)
 }
 
 /// Dual-heap bounded kNN (`k > 32`) on SoA box columns.

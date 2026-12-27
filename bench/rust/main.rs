@@ -326,23 +326,36 @@ impl RTree {
                         let dx = axis_d(bx0[p], bx1[p], qx); let dx2 = dx * dx;
                         if dx2 > md2 || (near >= 0 && dx2 >= md2) { continue; }
                         let dy = axis_d(by0[p], by1[p], qy); let d2 = dx2 + dy * dy;
-                        if d2 < md2 || (near < 0 && d2 <= md2) { md2 = d2; near = indices[p]; }
+                        if d2 < md2 || (near < 0 && d2 <= md2) {
+                            md2 = d2; near = indices[p];
+                            if md2 == 0.0 { break; }
+                        }
                     }
                     continue;
                 }
                 let (start, end) = (sp, (np + NODE_SIZE).min(bounds[lvl]).min(total));
+                let (mut best_idx, mut best_d2) = (start, f64::INFINITY);
                 for p in np..end {
                     let dx = axis_d(bx0[p], bx1[p], qx); let dx2 = dx * dx;
                     if dx2 > md2 || (near >= 0 && dx2 >= md2) { continue; }
                     let dy = axis_d(by0[p], by1[p], qy); let d2 = dx2 + dy * dy;
                     if d2 < md2 || (near < 0 && d2 <= md2) {
-                        if sp < sc { knn_pos[sp] = indices[p] as usize; knn_dist[sp] = d2; knn_lvl[sp] = (lvl - 1) as u8; sp += 1; }
+                        if sp < sc {
+                            if d2 < best_d2 { best_d2 = d2; best_idx = sp; }
+                            knn_pos[sp] = indices[p] as usize; knn_dist[sp] = d2; knn_lvl[sp] = (lvl - 1) as u8; sp += 1;
+                        }
                     }
                 }
                 let count = sp - start;
                 if count > 1 {
-                    let lim = if lvl <= 1 { (count - 1).min(3) } else { 1 };
-                    for i in 0..lim { select_min(knn_pos, knn_dist, knn_lvl, start, sp - 1 - i); }
+                    let top_i = sp - 1;
+                    if best_idx != top_i {
+                        knn_pos.swap(best_idx, top_i); knn_dist.swap(best_idx, top_i); knn_lvl.swap(best_idx, top_i);
+                    }
+                    if lvl <= 1 && count > 2 {
+                        let extra = (count - 2).min(2);
+                        for i in 1..=extra { select_min(knn_pos, knn_dist, knn_lvl, start, top_i - i); }
+                    }
                 }
             }
             if near < 0 { return 0; } out[0] = near; return 1;
@@ -373,18 +386,28 @@ impl RTree {
                     continue;
                 }
                 let (start, end) = (sp, (np + NODE_SIZE).min(bounds[lvl]).min(total));
+                let (mut best_idx, mut best_d2) = (start, f64::INFINITY);
                 for p in np..end {
                     let dx = axis_d(bx0[p], bx1[p], qx); let dx2 = dx * dx;
                     if dx2 > md2 || (kc >= k && dx2 >= md2) { continue; }
                     let dy = axis_d(by0[p], by1[p], qy); let d2 = dx2 + dy * dy;
                     if d2 <= md2 && (kc < k || d2 < md2) {
-                        if sp < sc { knn_pos[sp] = indices[p] as usize; knn_dist[sp] = d2; knn_lvl[sp] = (lvl - 1) as u8; sp += 1; }
+                        if sp < sc {
+                            if d2 < best_d2 { best_d2 = d2; best_idx = sp; }
+                            knn_pos[sp] = indices[p] as usize; knn_dist[sp] = d2; knn_lvl[sp] = (lvl - 1) as u8; sp += 1;
+                        }
                     }
                 }
                 let count = sp - start;
                 if count > 1 {
-                    let lim = if lvl <= 1 { (count - 1).min(3) } else { 1 };
-                    for i in 0..lim { select_min(knn_pos, knn_dist, knn_lvl, start, sp - 1 - i); }
+                    let top_i = sp - 1;
+                    if best_idx != top_i {
+                        knn_pos.swap(best_idx, top_i); knn_dist.swap(best_idx, top_i); knn_lvl.swap(best_idx, top_i);
+                    }
+                    if lvl <= 1 && count > 2 {
+                        let extra = (count - 2).min(2);
+                        for i in 1..=extra { select_min(knn_pos, knn_dist, knn_lvl, start, top_i - i); }
+                    }
                 }
             }
             out[..kc].copy_from_slice(&ki[..kc]);

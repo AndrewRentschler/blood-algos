@@ -40,13 +40,23 @@ Once the algorithms matched C and Rust, profiling with `blood profile --prove` a
 | **Zero-copy SoA `bun:ffi`** | Added caller-owned prebuilt SoA exports (`ba_rtree_soa_layout`, `ba_rtree_build_soa`, `ba_rtree_knn_soa`) + strict validation + `out_status` | Eliminated per-call rebuilds across FFI: **`1.48×–1.84×`** faster than `flatbush@4.9.0` on batched `knn2048-line-1M-k100` across all 6 CPUs (`9/9 EXACT`) |
 | **Upgrade `0.0.20 → 0.0.25`** | Zero-touch upgrade + 6-CPU ARM64/`x86_64` sweep | Fixed Linux `std.rt` LSan leak, fixed `0.0.20` PGO build regression (`full_pgo` now **`+15%–25%`** on all 6 CPUs), dropped traps `-26` to `-193` across all 4 release binaries |
 
+### Act IV — Inline Stack Queues, Zero-Spill Kernel Splits & TSan Hardening
+
+| Step | What We Changed | Measured Impact |
+|---|---|---|
+| **Zero-COW inline stack queues (`FlatRTree`)** | Added inline stack arrays (`[u64; 256]` for `search_into`/`collides`; `[u64; 104]`/`[f64; 104]`/`[u8; 104]` for `k=1` kNN; `[u64; 128]`/`[f64; 32]` for `k<=32`) with `@cold` heap fallbacks, O(1) single-pass `best_idx` child tracking, and `d2 == 0.0` early leaf exit (back-ported O(1) `best_idx` + `d2 == 0.0` to C and Rust peers too) | `FlatRTree.search_into` dropped to `frame=0B / 0 spills` and flipped to **beat `clang -O3` (`1.05×`, `2.15` vs. `2.26 ms`)**; `knn-into-uniform-1M-k1` dropped `1.95 → 1.89 ms`; `knn-into-line-1M-k20` dropped `17.38 → 16.32 ms` |
+| **Zero-spill kernel splits (`GoalBoundsSWAR`, `HexFlowField`)** | Extracted dedicated `@inline(never)` slice kernels (`swar_bfs_grid4`/`8`/`hex6`, `hex_bfs_kernel`) with `@inline(always)` relax helpers, `[i16; 32]` stack bounds, and hoisted loop invariants | `swar_bfs_grid4` dropped `5,568 B / 60 spills → 1,088 B / 0 spills`, cutting **`goal-bounds-bake64` `+33%` (`53.61 → 40.21 ms`, allocs `14 → 10`, `0.59× → 0.79×` C, `1.00×` tie w/ `rust-chk`)**; `hex_bfs_kernel` shrank `1,632 B / 16 spills → 688 B / 0 spills` |
+| **Stack histograms + TSan (`spatial_par`)** | Replaced 48 per-bucket heap `Vec<u32>` histograms with stack `[u32; 1024]` / `[u32; 512]` arrays and added `blood test --release --tsan spatial_par` to `scripts/verify_all.sh` | Cut parallel 1M R-Tree build below `10 ms` (**`9.85 ms`**, `2.43×` seq Blood, `1.85×` 1T C) and verified data-race-freedom under ThreadSanitizer on both `0.0.20` and `0.0.25` |
+
 ### Dead Ends We Tested and Reverted
 
 Keeping failed experiments prevents future regressions and documents real hardware and compiler limits:
 
 | Reverted Idea | Why It Lost |
 |---|---|
-| **Explicit `std.simd.f64x2` in `FlatRTree`** | `+3.90%` retired instructions and `+21.2%` `line k=100` `p99` regression (`to_array` / per-load bounds checks). |
+| **Explicit `std.simd.f64x2` & `f64x4` `.bitmask()` in `FlatRTree`** | `f64x2` added `+3.90%` retired instructions and `+21.2%` `line k=100` `p99`; `f64x4` `.bitmask()` regressed NEON box search by `-26%` (`7.67 → 9.68 ms`) and `k=1` kNN by `-19%` (`1.51 → 1.80 ms`) (no native NEON `vmovmskpd` + per-load slice checks). |
+| **Full 16-child insertion sort in `FlatRTree` kNN** | `+33%` slower on `100K` uniform `k=1` (`1.51 → 2.01 ms`) because upper levels prune 13+ children after the first leaf; O(1) `best_idx` tracking won on both uniform and clustered inputs. |
+| **Bit-packed `[u32; 128]` queue in `FlatRTree.search_into`** | Slower (`8.46` vs. `6.90–7.67 ms`) than plain `[u64; 256]` stack arrays due to shift/mask overhead. |
 | **Sequential 1024-bucket MSB Hilbert sort** | `+12.4% / +13.1%` slower (`18.65M → 40.84M` instructions from histogram clears). |
 | **Quantized `f32` internal R-Tree bounds** | `+20.9% / +19.9%` slower builds; 1M internal nodes already fit M2 Max's 16 MiB L2. |
 | **Rem's single-array Union-Find** | `+46.9%` slower (`3.99 → 5.86 ms`) than two-array path-halving + rank. |
@@ -60,79 +70,79 @@ Keeping failed experiments prevents future regressions and documents real hardwa
 
 All 6 receipts below ran **51 interleaved rounds** on **Apple M2 Max (`arm64-apple-darwin27.3.0`)** with 2,000-resample bootstrap 95% CIs, **100% `EXACT` full-slice FNV-1a checksum parity**, and **6/6 `canary_ok: true`** (`|drift| <= 5%`). Overlapping 95% CIs are strictly labeled *(tie)*. Primary Rust comparisons use unchecked `rustc -O -C panic=abort` (matching `@overflow(wrap)` hot loops); `rust-chk` (`-C overflow-checks=yes`) is shown secondarily.
 
-### 2.1 Spatial R-Tree ([`rtree-paired.json`](bench/results/rtree-paired.json) — `canary +1.48%, ok=true`, `16/16 EXACT`)
+### 2.1 Spatial R-Tree ([`rtree-paired.json`](bench/results/rtree-paired.json) — `canary +4.81%, ok=true`, `16/16 EXACT`)
 
-*Persistent FTL-warmed `flatbush@4.9.0` peer (5 warmups + 51 rounds), hoisted Rust slices, `CLOCK_UPTIME_RAW` C timer.*
+*Persistent FTL-warmed `flatbush@4.9.0` peer (5 warmups + 51 rounds), hoisted Rust slices, matched O(1) best-child kNN in C & Rust, `CLOCK_UPTIME_RAW` C timer.*
 
-| Scenario | Blood `310 KiB` | C SoA4 `33 KiB` | Rust `473 KiB` | Rust-chk `474 KiB` | `flatbush@4.9.0` | Blood / C | Blood / Rust | Blood / Peer |
+| Scenario | Blood `326 KiB` | C SoA4 `33 KiB` | Rust `473 KiB` | Rust-chk `474 KiB` | `flatbush@4.9.0` | Blood / C | Blood / Rust | Blood / Peer |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `build-uniform-1M` | **24.45 ms** `[24.26..24.78]` | 18.24 ms | 24.61 ms | 24.68 ms | 34.30 ms | 0.75× | 1.01× *(tie)* | **1.40×** FB |
-| `build-line-1M` | **24.93 ms** `[24.62..25.09]` | 18.56 ms | 24.48 ms | 24.87 ms | 34.12 ms | 0.74× | 0.98× *(tie)* | **1.37×** FB |
-| `search-into-uniform-100K` | **2.05 ms** `[2.01..2.11]` | 2.09 ms | 2.13 ms | 2.17 ms | — | 1.02× *(tie)* | 1.04× *(tie)* | **1.06×** chk |
-| `search-into-line-100K` | 2.36 ms `[2.33..2.41]` | 2.18 ms | 2.30 ms | 2.32 ms | — | 0.93× | 0.97× | 0.98× *(tie)* |
-| `knn-into-uniform-1M-k1` | 1.95 ms `[1.93..1.96]` | 1.92 ms | 1.85 ms | 1.88 ms | — | 0.99× *(tie)* | 0.95× | 0.97× chk |
-| `knn-into-clustered-1M-k1` | 4.44 ms `[4.39..4.56]` | 4.23 ms | 4.11 ms | 4.11 ms | — | 0.95× | 0.93× | 0.93× chk |
-| `knn-into-line-1M-k1` | 6.37 ms `[6.32..6.63]` | 6.24 ms | 5.55 ms | 5.75 ms | — | 0.98× *(tie)* | 0.87× | 0.90× chk |
-| `knn-into-grid-1M-k1` | 1.69 ms `[1.67..1.70]` | 1.62 ms | 1.59 ms | 1.58 ms | — | 0.96× | 0.94× | 0.94× chk |
-| `knn-into-uniform-1M-k20` | 5.16 ms `[5.10..5.32]` | 4.99 ms | 4.78 ms | 5.26 ms | — | 0.97× *(tie)* | 0.93× | 1.02× *(tie)* |
-| `knn-into-line-1M-k20` | 17.38 ms `[17.29..17.54]` | 16.47 ms | 15.48 ms | 15.89 ms | — | 0.95× | 0.89× | 0.91× chk |
-| `knn-into-uniform-1M-k100` | 14.23 ms `[14.07..14.36]` | 12.99 ms | 13.77 ms | 13.78 ms | — | 0.91× | 0.97× | 0.97× chk |
-| `knn-into-clustered-1M-k100` | 16.22 ms `[16.19..16.31]` | 14.75 ms | 15.75 ms | 15.68 ms | — | 0.91× | 0.97× | 0.97× chk |
-| `knn-into-line-1M-k100` | 32.82 ms `[32.48..32.97]` | 30.33 ms | 31.43 ms | 31.43 ms | — | 0.92× | 0.96× | 0.96× chk |
-| `search-alloc-line-100K` | **10.81 ms** `[10.71..10.98]` | — | — | — | 48.83 ms | — | — | **4.52×** FB |
-| `knn-alloc-line-1M-k100` | **32.78 ms** `[32.60..32.88]` | — | — | — | 51.54 ms | — | — | **1.57×** FB |
-| `knn-alloc-uniform-1M-k100` | **14.19 ms** `[14.14..14.25]` | — | — | — | 19.71 ms | — | — | **1.39×** FB |
+| `build-uniform-1M` | **24.98 ms** `[24.79..25.51]` | 18.60 ms | 24.37 ms | 24.60 ms | 34.21 ms | 0.74× | 0.98× | **1.37×** FB |
+| `build-line-1M` | **25.74 ms** `[25.56..26.02]` | 19.80 ms | 25.60 ms | 25.73 ms | 33.55 ms | 0.77× | 0.99× *(tie)* | **1.30×** FB |
+| `search-into-uniform-100K` | **2.15 ms** `[2.08..2.21]` | 2.26 ms | 2.18 ms | 2.22 ms | — | **1.05×** | 1.02× *(tie)* | 1.03× *(tie)* chk |
+| `search-into-line-100K` | 2.41 ms `[2.37..2.43]` | 2.21 ms | 2.29 ms | 2.29 ms | — | 0.92× | 0.95× | 0.95× chk |
+| `knn-into-uniform-1M-k1` | 1.89 ms `[1.88..1.91]` | 1.70 ms | 1.67 ms | 1.68 ms | — | 0.90× | 0.88× | 0.89× chk |
+| `knn-into-clustered-1M-k1` | 4.16 ms `[4.10..4.21]` | 3.76 ms | 3.66 ms | 3.70 ms | — | 0.90× | 0.88× | 0.89× chk |
+| `knn-into-line-1M-k1` | 6.30 ms `[6.18..6.72]` | 5.85 ms | 5.47 ms | 5.31 ms | — | 0.93× | 0.87× | 0.84× chk |
+| `knn-into-grid-1M-k1` | 1.70 ms `[1.64..1.84]` | 1.47 ms | 1.47 ms | 1.49 ms | — | 0.86× | 0.86× | 0.87× chk |
+| `knn-into-uniform-1M-k20` | 5.29 ms `[5.07..5.43]` | 4.80 ms | 4.58 ms | 5.19 ms | — | 0.91× | 0.86× | 0.98× *(tie)* chk |
+| `knn-into-line-1M-k20` | 16.32 ms `[16.21..16.45]` | 15.11 ms | 14.14 ms | 14.72 ms | — | 0.93× | 0.87× | 0.90× chk |
+| `knn-into-uniform-1M-k100` | 14.03 ms `[13.92..14.08]` | 12.86 ms | 13.61 ms | 13.77 ms | — | 0.92× | 0.97× | 0.98× chk |
+| `knn-into-clustered-1M-k100` | 16.10 ms `[16.02..16.15]` | 14.56 ms | 15.47 ms | 15.66 ms | — | 0.90× | 0.96× | 0.97× chk |
+| `knn-into-line-1M-k100` | 33.02 ms `[32.61..34.15]` | 30.49 ms | 31.59 ms | 31.38 ms | — | 0.92× | 0.96× *(tie)* | 0.95× chk |
+| `search-alloc-line-100K` | **10.75 ms** `[10.61..10.85]` | — | — | — | 50.99 ms | — | — | **4.74×** FB |
+| `knn-alloc-line-1M-k100` | **34.35 ms** `[33.42..34.80]` | — | — | — | 54.14 ms | — | — | **1.58×** FB |
+| `knn-alloc-uniform-1M-k100` | **14.90 ms** `[14.69..15.09]` | — | — | — | 20.78 ms | — | — | **1.39×** FB |
 
-*With `--lto full --pgo` ([COMPILER_NOTES.md](COMPILER_NOTES.md#4-lto-and-2-stage-pgo-benchresultstoolchain-pgojson)), Blood `build-uniform-1M` drops from `24.28 ms` to **`19.46 ms`** (`1.25×` faster than `--lto thin`).*
+*With `--lto full` ([COMPILER_NOTES.md](COMPILER_NOTES.md#4-lto-and-2-stage-pgo-benchresultstoolchain-pgojson)), Blood `build-uniform-1M` drops from `25.36 ms` to **`20.27 ms`** (`1.25×` faster than `--lto thin`), and `--lto thin --pgo` cuts `knn-into-line-1M-k100` to **`32.64 ms`** (`1.06×`).*
 
-### 2.2 Parallel R-Tree Build ([`rtree-par-paired.json`](bench/results/rtree-par-paired.json) — `canary +4.06%, ok=true`, `2/2 EXACT`)
+### 2.2 Parallel R-Tree Build ([`rtree-par-paired.json`](bench/results/rtree-par-paired.json) — `canary -0.92%, ok=true`, `2/2 EXACT`)
 
-*Multi-threaded `blood-par-mt` (`spatial_par`, `caps: [.Scheduler]`, `0 std.Unsafe`) vs. single-threaded `blood-seq-1t` and `c-soa4-1t` (no OpenMP/pthreads C peer built).*
+*Multi-threaded `blood-par-mt` (`spatial_par`, `caps: [.Scheduler]`, `0 std.Unsafe`, TSan-verified) vs. single-threaded `blood-seq-1t` and `c-soa4-1t` (no OpenMP/pthreads C peer built).*
 
-- **`build-uniform-1M`:** `blood-par-mt` **`10.17 ms [10.02..10.60]`** (`p99: 12.47 ms`) vs. `blood-seq-1t` `25.00 ms [24.68..25.41]` (**`2.46×`**) and `c-soa4-1t` `18.58 ms [18.33..19.59]` (**`1.83×`**).
-- **`build-line-1M`:** `blood-par-mt` **`15.31 ms [15.18..15.47]`** (`p99: 17.99 ms`) vs. `blood-seq-1t` `24.95 ms [24.77..25.44]` (**`1.63×`**) and `c-soa4-1t` `19.00 ms [18.75..19.20]` (**`1.24×`**).
+- **`build-uniform-1M`:** `blood-par-mt` **`9.85 ms [9.77..9.92]`** (`p99: 12.52 ms`) vs. `blood-seq-1t` `23.89 ms [23.71..24.28]` (**`2.43×`**) and `c-soa4-1t` `18.23 ms [17.97..18.60]` (**`1.85×`**).
+- **`build-line-1M`:** `blood-par-mt` **`16.39 ms [16.05..16.99]`** (`p99: 33.48 ms`) vs. `blood-seq-1t` `26.88 ms [26.29..27.14]` (**`1.64×`**) and `c-soa4-1t` `20.37 ms [19.92..20.69]` (**`1.24×`**).
 
-### 2.3 Search & Graph ([`algos-paired.json`](bench/results/algos-paired.json) — `canary -0.88%, ok=true`, `8/8 EXACT`, `copy=0`)
+### 2.3 Search & Graph ([`algos-paired.json`](bench/results/algos-paired.json) — `canary +1.10%, ok=true`, `8/8 EXACT`, `copy=0`)
 
 | Workload | Blood `245 KiB` | C `-O3 -flto` `33 KiB` | Rust `455 KiB` | Rust-chk `456 KiB` | Blood / C | Blood / Rust | Blood / Rust-chk | Allocs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `astar-radix` (`256×256` maze) | **0.42 ms** `[0.42..0.43]` | 0.46 ms | 0.46 ms | 0.48 ms | **1.08×** | **1.09×** | **1.15×** | `0` |
-| `astar-heap` (4-ary heap) | **1.18 ms** `[1.17..1.20]` | 1.09 ms | 1.22 ms | 1.20 ms | 0.92× | **1.03×** | 1.02× *(tie)* | `0` |
-| `hex-bfs` (`r=128`, 49.5K cells) | 0.25 ms `[0.24..0.25]` | 0.15 ms | 0.21 ms | 0.21 ms | 0.62× | 0.85× | 0.84× | `0` |
-| `hex-weighted` (`RadixHeap`) | 1.35 ms `[1.33..1.37]` | 0.90 ms | 1.04 ms | 1.04 ms | 0.67× | 0.77× | 0.77× | `0` |
-| `union-find` (200K V, 500K ops) | **3.32 ms** `[3.30..3.35]` | 3.27 ms | 3.63 ms | 3.83 ms | 0.98× *(tie)* | **1.09×** | **1.15×** | `0` |
-| `tarjan-scc` (50K V, 250K E)* | 1.98 ms `[1.96..2.00]` | 1.66 ms | 1.83 ms | 1.84 ms | 0.83× | 0.92× | 0.93× | `7` |
-| `dijkstra` (50K V, 250K E)* | 3.80 ms `[3.77..3.82]` | 3.51 ms | 3.48 ms | 3.39 ms | 0.93× | 0.92× | 0.89× | `0` |
-| `kruskal` (50K V, 250K E) | **2.69 ms** `[2.67..2.71]` | 2.18 ms | 2.74 ms | 2.87 ms | 0.81× | **1.02×** | **1.07×** | `15` |
+| `astar-radix` (`256×256` maze) | **0.42 ms** `[0.42..0.42]` | 0.45 ms | 0.46 ms | 0.49 ms | **1.08×** | **1.09×** | **1.16×** | `0` |
+| `astar-heap` (4-ary heap) | **1.18 ms** `[1.17..1.20]` | 1.11 ms | 1.22 ms | 1.21 ms | 0.94× | **1.03×** | **1.02×** | `0` |
+| `hex-bfs` (`r=128`, 49.5K cells) | 0.25 ms `[0.25..0.26]` | 0.15 ms | 0.21 ms | 0.21 ms | 0.60× | 0.82× | 0.84× | `0` |
+| `hex-weighted` (`RadixHeap`) | 1.35 ms `[1.33..1.36]` | 0.91 ms | 1.04 ms | 1.06 ms | 0.68× | 0.77× | 0.78× | `0` |
+| `union-find` (200K V, 500K ops) | **3.50 ms** `[3.43..3.57]` | 3.40 ms | 3.80 ms | 4.06 ms | 0.97× *(tie)* | **1.08×** | **1.16×** | `0` |
+| `tarjan-scc` (50K V, 250K E)* | 2.05 ms `[2.01..2.10]` | 1.71 ms | 1.89 ms | 1.91 ms | 0.84× | 0.92× | 0.93× | `7` |
+| `dijkstra` (50K V, 250K E)* | 3.99 ms `[3.90..4.23]` | 3.61 ms | 3.66 ms | 3.58 ms | 0.90× | 0.92× | 0.90× | `0` |
+| `kruskal` (50K V, 250K E) | **2.72 ms** `[2.67..2.76]` | 2.20 ms | 2.77 ms | 2.88 ms | 0.81× | 1.02× *(tie)* | **1.06×** | `15` |
 
 *\*Blood `dijkstra` and `tarjan-scc` validate CSR monotonicity (and per-edge `!is_finite(w) || w < 0.0` + path-sum overflow in Dijkstra) inside the timed library call.*
 
-### 2.4 Grids, JPS+, SWAR, Louvain & Delaunay ([`wave4-paired.json`](bench/results/wave4-paired.json) — `canary -0.81%, ok=true`, `6/6 EXACT`, `copy=0`)
+### 2.4 Grids, JPS+, SWAR, Louvain & Delaunay ([`wave4-paired.json`](bench/results/wave4-paired.json) — `canary +0.63%, ok=true`, `6/6 EXACT`, `copy=0`)
 
 | Workload | Blood `261 KiB` | C `-O3 -flto` `50 KiB` | Rust `503 KiB` | Rust-chk `520 KiB` | Blood / C | Blood / Rust | Blood / Rust-chk | Allocs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `grid-edt` (`256×256`) | **1.01 ms** `[1.01..1.03]` | 0.97 ms | 1.04 ms | 1.05 ms | 0.96× | **1.02×** | **1.03×** | `5` |
-| `jps-plus-open` (`256×256`) | 42.4 ns `[40.7..45.0]` | 31.2 ns | 36.8 ns | 36.4 ns | 0.74× | 0.87× | 0.86× | `0` |
-| `jps-plus-maze` (`256×256`) | 268.5 ns `[265.5..276.0]` | 237.3 ns | 222.5 ns | 237.3 ns | 0.88× | 0.83× | 0.88× | `0` |
-| `goal-bounds-bake64` (`64×64`) | 53.61 ms `[53.36..53.85]` | 31.68 ms | 38.81 ms | 39.96 ms | 0.59× | 0.72× | 0.75× | `14` |
-| `louvain` (`2K V, ~25K E`) | 1.35 ms `[1.33..1.36]` | 1.20 ms | 1.26 ms | 1.27 ms | 0.89× | 0.94× | 0.94× | `28` |
-| `delaunay` (`50K` pts)* | 12.29 ms `[12.24..12.39]` | 10.42 ms | 10.87 ms | 12.26 ms | 0.85× | 0.88× | 1.00× *(tie)* | `13` |
+| `grid-edt` (`256×256`) | **1.00 ms** `[0.99..1.02]` | 0.96 ms | 1.02 ms | 1.03 ms | 0.95× | 1.01× *(tie)* | **1.03×** | `5` |
+| `jps-plus-open` (`256×256`) | 40.5 ns `[40.5..40.6]` | 31.1 ns | 36.8 ns | 37.3 ns | 0.77× | 0.91× | 0.92× | `0` |
+| `jps-plus-maze` (`256×256`) | 268.2 ns `[263.6..273.7]` | 235.3 ns | 223.3 ns | 238.5 ns | 0.88× | 0.83× | 0.89× | `0` |
+| `goal-bounds-bake64` (`64×64`) | **40.21 ms** `[40.01..40.35]` | 31.83 ms | 38.96 ms | 40.13 ms | 0.79× | 0.97× | 1.00× *(tie)* | `10` |
+| `louvain` (`2K V, ~25K E`) | 1.36 ms `[1.34..1.37]` | 1.20 ms | 1.27 ms | 1.26 ms | 0.89× | 0.93× | 0.93× | `28` |
+| `delaunay` (`50K` pts)* | 12.24 ms `[12.16..12.29]` | 10.43 ms | 10.86 ms | 12.21 ms | 0.85× | 0.89× | 1.00× *(tie)* | `13` |
 
 *\*Blood uses `std.bigint.BigInt` on the rare exact-predicate fallback branch; C and Rust peers use Shewchuk floating-point expansions.*
 
-### 2.5 Zero-Copy Safe Blood `--emit cdylib` + `bun:ffi` ([`ffi-bench.json`](bench/results/ffi-bench.json) — `canary -3.14%, ok=true`, `9/9 EXACT`)
+### 2.5 Zero-Copy Safe Blood `--emit cdylib` + `bun:ffi` ([`ffi-bench.json`](bench/results/ffi-bench.json) — `canary +3.99%, ok=true`, `9/9 EXACT`)
 
-- **Shared library:** `ffi_spike/libblood_algos_ffi.dylib` (`234,773 B` / `229.3 KiB`, `caps: []`, `0 std.Unsafe`, explicit `out_status`, `_setjmp` trap code `9` recovery verified, `34.8 ns/call` noop slice boundary).
-- **`build-uniform-1M`:** `blood-ffi` **`23.23 ms [23.05..23.51]`** vs. `flatbush@4.9.0` `35.06 ms [34.66..35.88]` (**`1.51×`**).
-- **`knn2048-line-1M-k100-qonly`:** `blood-ffi-soa-batched-qonly` **`33.41 ms [33.06..33.57]`** (1 zero-alloc batched SoA call) vs. `flatbush-qonly-alloc` `49.50 ms [49.11..49.85]` (2,048 allocating `neighbors()` calls) (**`1.48×`**).
-- **`build+knn2048-line-1M-k100`:** `blood-ffi-build+knn-batched` **`55.53 ms [55.31..55.82]`** vs. `flatbush-build+knn-alloc` `83.98 ms [83.68..84.33]` (**`1.51×`**).
-- **`hex-bfs-r128` / `hex-weighted-r128`:** `0.39 ms` / `1.40 ms`.
+- **Shared library:** `ffi_spike/libblood_algos_ffi.dylib` (`234,773 B` / `229.3 KiB`, `caps: []`, `0 std.Unsafe`, explicit `out_status`, `_setjmp` trap code `9` recovery verified, `35.1 ns/call` noop slice boundary).
+- **`build-uniform-1M`:** `blood-ffi` **`23.29 ms [22.82..23.63]`** vs. `flatbush@4.9.0` `33.27 ms [32.82..33.69]` (**`1.43×`**).
+- **`knn2048-line-1M-k100-qonly`:** `blood-ffi-soa-batched-qonly` **`35.55 ms [35.07..36.21]`** (1 zero-alloc batched SoA call) vs. `flatbush-qonly-alloc` `52.53 ms [52.15..53.42]` (2,048 allocating `neighbors()` calls) (**`1.48×`**).
+- **`build+knn2048-line-1M-k100`:** `blood-ffi-build+knn-batched` **`58.11 ms [57.01..59.06]`** vs. `flatbush-build+knn-alloc` `85.62 ms [84.65..87.18]` (**`1.47×`**).
+- **`hex-bfs-r128` / `hex-weighted-r128`:** `0.38 ms` / `1.41 ms`.
 
 ### 2.6 Binary Sizes (`blood 0.0.25 --release --lto thin`, exact `stat`)
 
 | Benchmark Suite | Blood macOS arm64 | Blood Linux `x86_64` | C (`-O3 -flto=thin`) | Rust (`-O -C panic=abort`) |
 |---|---:|---:|---:|---:|
-| R-Tree (`bench_rtree`) | **309.8 KiB** (`293.8 KiB` `full_pgo`) | **402.3 KiB** | 33.5 KiB (mac) / 32.6–36.6 KiB (lin) | 473.1 KiB (mac) / **2,178.9 KiB** (lin) |
+| R-Tree (`bench_rtree`) | **325.9 KiB** (`293.8 KiB` `full_pgo`) | **402.3 KiB** | 33.5 KiB (mac) / 32.6–36.6 KiB (lin) | 473.1 KiB (mac) / **2,178.9 KiB** (lin) |
 | Search & Graph (`bench_algos`) | **245.2 KiB** (`213.1 KiB` `full_pgo`) | **314.3 KiB** | 33.3 KiB (mac) | 454.9 KiB (mac) |
 | Grids / JPS+ / SWAR / Louvain / Delaunay (`bench_wave4`) | **261.3 KiB** | **334.3 KiB** | 49.9 KiB (mac) | 502.9 KiB (mac) |
 | Parallel R-Tree (`bench_rtree_par`, `caps: [.Scheduler]`) | **440.5 KiB** | **570.4 KiB** | — | — |

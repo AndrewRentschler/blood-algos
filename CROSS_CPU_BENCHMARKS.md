@@ -16,7 +16,7 @@ Every single 64-bit FNV-1a full-slice output checksum—**30/30 workloads** acro
 ### 2. ARM64 Loves `--lto full`; Intel `x86_64` Loves `--pgo`
 Running the exact same 4-profile LTO/PGO matrix on every CPU turned up our most surprising compiler result:
 
-- On **Apple Silicon ARM64** (`M2 Max`, `M3 Max`), switching from `--lto thin` to `--lto full` alone makes `build-uniform-1M` **`15%–24%` faster** (`24.28 → 19.55 ms` on M2 Max; `20.68 → 18.02 ms` on M3 Max). Adding PGO on top moves the needle by `0%–1%`.
+- On **Apple Silicon ARM64** (`M2 Max`, `M3 Max`), switching from `--lto thin` to `--lto full` alone makes `build-uniform-1M` **`15%–25%` faster** (`25.36 → 20.27 ms` on M2 Max; `20.68 → 18.02 ms` on M3 Max). Adding PGO on top moves the needle by `0%–1%`.
 - On **all four Intel `x86_64` CPUs** (Broadwell, Kaby Lake, Alder Lake-P, Alder Lake-HX), `--lto full` yields **`1.00×` (`0%`)**, while **2-stage `--pgo` unlocks `+16%–22%` on `build-uniform-1M` AND `+4%–7%` on `knn-into-line-1M-k100`**.
 
 Unlike `blood 0.0.20` (where mixed PGO regressed `build-uniform-1M` by `6%–8%`), `blood 0.0.25 --lto full --pgo` wins cleanly on every single CPU we tested.
@@ -43,7 +43,7 @@ Every receipt runs a pre/post host canary (`|drift| <= 5%` required for `canary_
 
 | Hardware Profile | CPU, Cache & Pinning | OS & Peer Compilers (`Blood 0.0.25` all hosts) | Verification & Canary Status |
 |---|---|---|---|
-| **Apple M2 Max** ([`bench/results/`](bench/results/)) | `8P+4E` (12c), 32 GiB RAM, 16 MiB L2 | macOS 27.3 · Apple clang 21.0.0 · rustc 1.88.0 · Bun 1.4.6 | `52/52` all 4 sanitizers · **6/6 green** (`-3.14%` to `+4.06%`) |
+| **Apple M2 Max** ([`bench/results/`](bench/results/)) | `8P+4E` (12c), 32 GiB RAM, 16 MiB L2 | macOS 27.3 · Apple clang 21.0.0 · rustc 1.88.0 · Bun 1.4.6 | `52/52` all 4 sanitizers + TSan · **6/6 green** (`-1.92%` to `+4.81%`) |
 | **Apple M3 Max** ([`xcpu/m3max/`](bench/results/xcpu/m3max/)) | `12P+4E` (16c), 64 GiB RAM | macOS 27.2.1 · Apple clang 21.0.0 · rustc 1.99.0 · Bun 1.4.2 | `52/52` all 4 sanitizers · **6/6 green** (`-3.00%` to `+0.84%`) |
 | **Intel Core i9-12900H** ([`xcpu/i9-12900h/`](bench/results/xcpu/i9-12900h/)) | Alder Lake-P `6P+8E` (20t), 24 MiB L3; 1T pinned to P-cores (`0-11`) | Ubuntu 24.04.5 container · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` SCRUB/guard/ubsan* · **6/7 green** (`rtree` `-10.38%` FAIL — turbo cool-down) |
 | **Intel Core i9-12950HX** ([`xcpu/i9-12950hx/`](bench/results/xcpu/i9-12950hx/)) | Alder Lake-HX `8P+8E` (24t), 30 MiB L3; 1T pinned to P-cores (`0-15`); **shared host (load ~4.1)** | Ubuntu 24.04.5 container · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` SCRUB/guard/ubsan* · **6/7 green** (`rtree-par` all-core `-13.98%` FAIL; `par-pcores` `+0.08%` ok) |
@@ -53,7 +53,7 @@ Every receipt runs a pre/post host canary (`|drift| <= 5%` required for `canary_
 *\*Unprivileged containerd seccomp blocks `SYS_PTRACE` required by Linux LeakSanitizer under `--asan`. Full unsuppressed Linux `--asan` + LSan passed `52/52` on both bare-metal Ubuntu 24.04 hosts (`i5-7500`, `Xeon E5-2697 v4`) and GitHub Actions CI.*
 
 > [!NOTE]
-> **Reading `i9-12950HX`:** Because the `i9-12950HX` host ran concurrent background services (`load_before ≈ 4.1`), its raw single-thread latencies are slower than the quieter `i9-12900H` (`load ≈ 1.7`). Interleaved peer ratios (`Blood / C`, `Blood / Rust`) remain valid because peers alternate every round; for absolute single-thread scaling across CPU generations, compare `M2 Max`, `M3 Max`, `i9-12900H`, `i5-7500`, and `Xeon E5-2697 v4`.
+> **Reading `i9-12950HX` & M2 Max refresh:** Because the `i9-12950HX` host ran concurrent background services (`load_before ≈ 4.1`), its raw single-thread latencies are slower than the quieter `i9-12900H` (`load ≈ 1.7`). Interleaved peer ratios (`Blood / C`, `Blood / Rust`) remain valid because peers alternate every round. Separately, the M2 Max receipts in [`bench/results/`](bench/results/) include the latest Act IV inline stack-queue, zero-spill kernel split, and matched O(1) best-child kNN updates (`goal-bounds-bake64` improved `0.59× → 0.79×` C, `search-into-uniform-100K` `1.05×` C, `spatial_par` `9.85 ms`); the other five hosts in [`bench/results/xcpu/`](bench/results/xcpu/) hold the prior synchronized 6-CPU sweep snapshot.
 
 ---
 
@@ -63,21 +63,21 @@ Every receipt runs a pre/post host canary (`|drift| <= 5%` required for `canary_
 
 | Benchmark | M2 Max | M3 Max | i9-12900H | i9-12950HX *(shared)* | i5-7500 | Xeon E5-2697 v4 |
 |---|---|---|---|---|---|---|
-| **`build-uniform-1M`** | `24.45 ms` (`0.75×` C / `1.01×` R / `1.40×` FB) | `20.78 ms` (`0.77×` C / **`1.09×` R** / `1.39×` FB) | `36.75 ms`† (**`1.05×` C** / **`1.18×` R** / `1.84×` FB) | `40.80 ms` (**`1.01×` C** / **`1.15×` R** / `1.80×` FB) | `67.28 ms` (**`1.13×` C** / **`1.17×` R** / `2.01×` FB) | `123.37 ms` (`0.96×` C / **`1.19×` R** / `1.56×` FB) |
-| **`build-line-1M`** | `24.93 ms` (`0.74×` C / `0.98×` R) | `21.26 ms` (`0.77×` C / **`1.10×` R**) | `36.25 ms`† (**`1.05×` C** / **`1.18×` R**) | `40.02 ms` (**`1.03×` C** / **`1.15×` R**) | `52.86 ms` (**`1.16×` C** / **`1.22×` R**) | `96.77 ms` (`0.96×` C / **`1.26×` R**) |
-| **`search-into-uniform-100K`** | `2.05 ms` (`1.02×` C / `1.04×` R) | `1.74 ms` (**`1.04×` C** / **`1.06×` R**) | `1.85 ms`† (**`1.05×` C** / **`1.04×` R**) | `2.30 ms` (**`1.03×` C** / **`1.03×` R**) | `3.37 ms` (`0.86×` C / `0.97×` R) | `4.94 ms` (`0.94×` C / `0.98×` R) |
-| **`knn-into-uniform-1M-k1`** | `1.95 ms` (`0.99×` C / `0.95×` R) | `1.65 ms` (`0.90×` C / `0.91×` R) | `1.64 ms`† (`0.98×` C / **`1.18×` R**) | `2.09 ms` (`0.96×` C / **`1.17×` R**) | `3.11 ms` (`0.93×` C / **`1.03×` R**) | `4.14 ms` (`0.92×` C / **`1.02×` R**) |
-| **`knn-into-uniform-1M-k20`** | `5.16 ms` (`0.97×` C / `0.93×` R) | `4.32 ms` (`0.93×` C / `0.96×` R) | `5.55 ms`† (`0.93×` C / **`1.10×` R**) | `5.28 ms` (`0.96×` C / **`1.15×` R**) | `7.72 ms` (`0.92×` C / **`1.09×` R**) | `10.22 ms` (`0.94×` C / **`1.05×` R**) |
-| **`knn-into-line-1M-k100`** | `32.82 ms` (`0.92×` C / `0.96×` R) | `27.84 ms` (`0.95×` C / `0.99×` R) | `30.62 ms`† (`0.94×` C / `1.01×` R) | `35.50 ms` (`0.92×` C / **`1.03×` R**) | `46.09 ms` (`0.89×` C / `1.00×` R) | `69.58 ms` (`0.88×` C / **`1.02×` R**) |
+| **`build-uniform-1M`** | `24.98 ms` (`0.74×` C / `0.98×` R / `1.37×` FB) | `20.78 ms` (`0.77×` C / **`1.09×` R** / `1.39×` FB) | `36.75 ms`† (**`1.05×` C** / **`1.18×` R** / `1.84×` FB) | `40.80 ms` (**`1.01×` C** / **`1.15×` R** / `1.80×` FB) | `67.28 ms` (**`1.13×` C** / **`1.17×` R** / `2.01×` FB) | `123.37 ms` (`0.96×` C / **`1.19×` R** / `1.56×` FB) |
+| **`build-line-1M`** | `25.74 ms` (`0.77×` C / `0.99×` R) | `21.26 ms` (`0.77×` C / **`1.10×` R**) | `36.25 ms`† (**`1.05×` C** / **`1.18×` R**) | `40.02 ms` (**`1.03×` C** / **`1.15×` R**) | `52.86 ms` (**`1.16×` C** / **`1.22×` R**) | `96.77 ms` (`0.96×` C / **`1.26×` R**) |
+| **`search-into-uniform-100K`** | `2.15 ms` (**`1.05×` C** / `1.02×` R) | `1.74 ms` (**`1.04×` C** / **`1.06×` R**) | `1.85 ms`† (**`1.05×` C** / **`1.04×` R**) | `2.30 ms` (**`1.03×` C** / **`1.03×` R**) | `3.37 ms` (`0.86×` C / `0.97×` R) | `4.94 ms` (`0.94×` C / `0.98×` R) |
+| **`knn-into-uniform-1M-k1`** | `1.89 ms` (`0.90×` C / `0.88×` R) | `1.65 ms` (`0.90×` C / `0.91×` R) | `1.64 ms`† (`0.98×` C / **`1.18×` R**) | `2.09 ms` (`0.96×` C / **`1.17×` R**) | `3.11 ms` (`0.93×` C / **`1.03×` R**) | `4.14 ms` (`0.92×` C / **`1.02×` R**) |
+| **`knn-into-uniform-1M-k20`** | `5.29 ms` (`0.91×` C / `0.86×` R) | `4.32 ms` (`0.93×` C / `0.96×` R) | `5.55 ms`† (`0.93×` C / **`1.10×` R**) | `5.28 ms` (`0.96×` C / **`1.15×` R**) | `7.72 ms` (`0.92×` C / **`1.09×` R**) | `10.22 ms` (`0.94×` C / **`1.05×` R**) |
+| **`knn-into-line-1M-k100`** | `33.02 ms` (`0.92×` C / `0.96×` R) | `27.84 ms` (`0.95×` C / `0.99×` R) | `30.62 ms`† (`0.94×` C / `1.01×` R) | `35.50 ms` (`0.92×` C / **`1.03×` R**) | `46.09 ms` (`0.89×` C / `1.00×` R) | `69.58 ms` (`0.88×` C / **`1.02×` R**) |
 | **`astar-radix`** | `0.42 ms` (**`1.08×` C** / **`1.09×` R**) | `0.36 ms` (**`1.03×` C** / **`1.15×` R**) | `0.36 ms` (`0.97×` C / `0.93×` R) | `0.94 ms` (`0.98×` C / `0.94×` R) | `0.87 ms` (`0.82×` C / `0.84×` R) | `1.16 ms` (`0.92×` C / `0.90×` R) |
-| **`astar-heap`** | `1.18 ms` (`0.92×` C / **`1.03×` R**) | `0.98 ms` (`0.93×` C / **`1.02×` R**) | `1.04 ms` (`0.96×` C / **`1.06×` R**) | `2.51 ms` (`0.91×` C / `0.94×` R) | `1.99 ms` (`0.94×` C / **`1.04×` R**) | `3.10 ms` (`0.88×` C / **`1.02×` R**) |
-| **`union-find`** | `3.32 ms` (`0.98×` C / **`1.09×` R**) | `3.17 ms` (`0.93×` C / `1.00×` R) | `3.16 ms` (`0.89×` C / `0.99×` R / **`1.17×` Rchk**) | `3.99 ms` (`0.89×` C / `0.99×` R / **`1.16×` Rchk**) | `6.25 ms` (`0.82×` C / `0.94×` R / **`1.11×` Rchk**) | `10.15 ms` (`0.84×` C / **`1.15×` R**) |
-| **`tarjan-scc`** | `1.98 ms` (`0.83×` C / `0.92×` R) | `1.99 ms` (`0.96×` C / `0.94×` R) | `2.18 ms` (**`1.10×` C** / **`1.06×` R**) | `2.73 ms` (**`1.15×` C** / **`1.10×` R**) | `3.71 ms` (**`1.09×` C** / **`1.10×` R**) | `6.13 ms` (**`1.09×` C** / **`1.14×` R**) |
-| **`dijkstra`** | `3.80 ms` (`0.93×` C / `0.92×` R) | `3.79 ms` (`0.91×` C / `0.89×` R) | `4.28 ms` (`0.87×` C / `0.89×` R) | `5.34 ms` (`0.87×` C / `0.89×` R) | `7.05 ms` (`0.89×` C / `0.94×` R) | `13.23 ms` (`0.88×` C / `0.91×` R) |
-| **`kruskal`** | `2.69 ms` (`0.81×` C / **`1.02×` R**) | `2.53 ms` (`0.80×` C / `0.99×` R) | `2.89 ms` (**`1.14×` C** / **`1.27×` R**) | `3.58 ms` (**`1.10×` C** / **`1.25×` R**) | `5.24 ms` (**`1.06×` C** / **`1.26×` R**) | `8.12 ms` (**`1.06×` C** / **`1.24×` R**) |
-| **`grid-edt`** | `1.01 ms` (`0.96×` C / **`1.02×` R**) | `0.84 ms` (`0.91×` C / **`1.02×` R**) | `0.98 ms` (`0.99×` C / `0.86×` R) | `2.40 ms` (**`1.07×` C** / `0.86×` R) | `1.47 ms` (`0.92×` C / `0.92×` R) | `2.02 ms` (`0.98×` C / `0.96×` R) |
-| **`delaunay`** | `12.29 ms` (`0.85×` C / `0.88×` R / `1.00×` Rchk) | `9.97 ms` (`0.87×` C / `0.92×` R / **`1.03×` Rchk**) | `13.35 ms` (`0.81×` C / `0.96×` R / **`1.10×` Rchk**) | `16.04 ms` (`0.83×` C / `0.96×` R / **`1.10×` Rchk**) | `23.12 ms` (`0.75×` C / `0.86×` R) | `37.58 ms` (`0.80×` C / `0.89×` R) |
-| **`hex-bfs` / `goal-bounds-bake64`** *(losses)* | `0.62×` / `0.59×` C | `0.64×` / `0.65×` C | `0.60×` / `0.72×` C | `0.61×` / `0.74×` C | `0.66×` / `0.65×` C | `0.56×` / `0.75×` C |
+| **`astar-heap`** | `1.18 ms` (`0.94×` C / **`1.03×` R**) | `0.98 ms` (`0.93×` C / **`1.02×` R**) | `1.04 ms` (`0.96×` C / **`1.06×` R**) | `2.51 ms` (`0.91×` C / `0.94×` R) | `1.99 ms` (`0.94×` C / **`1.04×` R**) | `3.10 ms` (`0.88×` C / **`1.02×` R**) |
+| **`union-find`** | `3.50 ms` (`0.97×` C / **`1.08×` R**) | `3.17 ms` (`0.93×` C / `1.00×` R) | `3.16 ms` (`0.89×` C / `0.99×` R / **`1.17×` Rchk**) | `3.99 ms` (`0.89×` C / `0.99×` R / **`1.16×` Rchk**) | `6.25 ms` (`0.82×` C / `0.94×` R / **`1.11×` Rchk**) | `10.15 ms` (`0.84×` C / **`1.15×` R**) |
+| **`tarjan-scc`** | `2.05 ms` (`0.84×` C / `0.92×` R) | `1.99 ms` (`0.96×` C / `0.94×` R) | `2.18 ms` (**`1.10×` C** / **`1.06×` R**) | `2.73 ms` (**`1.15×` C** / **`1.10×` R**) | `3.71 ms` (**`1.09×` C** / **`1.10×` R**) | `6.13 ms` (**`1.09×` C** / **`1.14×` R**) |
+| **`dijkstra`** | `3.99 ms` (`0.90×` C / `0.92×` R) | `3.79 ms` (`0.91×` C / `0.89×` R) | `4.28 ms` (`0.87×` C / `0.89×` R) | `5.34 ms` (`0.87×` C / `0.89×` R) | `7.05 ms` (`0.89×` C / `0.94×` R) | `13.23 ms` (`0.88×` C / `0.91×` R) |
+| **`kruskal`** | `2.72 ms` (`0.81×` C / `1.02×` R) | `2.53 ms` (`0.80×` C / `0.99×` R) | `2.89 ms` (**`1.14×` C** / **`1.27×` R**) | `3.58 ms` (**`1.10×` C** / **`1.25×` R**) | `5.24 ms` (**`1.06×` C** / **`1.26×` R**) | `8.12 ms` (**`1.06×` C** / **`1.24×` R**) |
+| **`grid-edt`** | `1.00 ms` (`0.95×` C / `1.01×` R) | `0.84 ms` (`0.91×` C / **`1.02×` R**) | `0.98 ms` (`0.99×` C / `0.86×` R) | `2.40 ms` (**`1.07×` C** / `0.86×` R) | `1.47 ms` (`0.92×` C / `0.92×` R) | `2.02 ms` (`0.98×` C / `0.96×` R) |
+| **`delaunay`** | `12.24 ms` (`0.85×` C / `0.89×` R / `1.00×` Rchk) | `9.97 ms` (`0.87×` C / `0.92×` R / **`1.03×` Rchk**) | `13.35 ms` (`0.81×` C / `0.96×` R / **`1.10×` Rchk**) | `16.04 ms` (`0.83×` C / `0.96×` R / **`1.10×` Rchk**) | `23.12 ms` (`0.75×` C / `0.86×` R) | `37.58 ms` (`0.80×` C / `0.89×` R) |
+| **`hex-bfs` / `goal-bounds-bake64`** *(losses)* | `0.60×` / `0.79×` C | `0.64×` / `0.65×` C | `0.60×` / `0.72×` C | `0.61×` / `0.74×` C | `0.66×` / `0.65×` C | `0.56×` / `0.75×` C |
 
 *†`rtree-i9-12900h.json` recorded `-10.38%` canary drift (`canary_ok: false`, Intel turbo cool-down); all other 5 R-Tree receipts passed `canary_ok: true`.*
 
@@ -85,7 +85,7 @@ Every receipt runs a pre/post host canary (`|drift| <= 5%` required for `canary_
 
 | Host (ISA) | `build-uniform-1M`: `thin` | `--lto full` | `--lto thin --pgo` | `--lto full --pgo` | `knn-into-line-1M-k100`: `thin` → `full_pgo` |
 |---|---:|---:|---:|---:|---|
-| **M2 Max** (`arm64`) | `24.28 ms` | **`19.55 ms` (`1.24×`)** | `21.76 ms` (`1.12×`) | **`19.46 ms` (`1.25×`)** | `32.90 → 32.59 ms` (`1.01×`; `thin_pgo` **`31.33 ms`, `1.05×`**) |
+| **M2 Max** (`arm64`) | `25.36 ms` | **`20.27 ms` (`1.25×`)** | `22.30 ms` (`1.14×`) | **`20.59 ms` (`1.23×`)** | `34.62 → 34.21 ms` (`1.01×`; `thin_pgo` **`32.64 ms`, `1.06×`**) |
 | **M3 Max** (`arm64`) | `20.68 ms` | **`18.02 ms` (`1.15×`)** | `20.71 ms` (`1.00×`) | **`17.97 ms` (`1.15×`)** | `27.83 → 27.59 ms` (`1.01×`; `thin_pgo` `27.17 ms`, `1.02×`) |
 | **i9-12950HX** (`x86_64`) | `41.12 ms` | `41.24 ms` (`1.00×`) | **`33.94 ms` (`1.21×`)** | **`33.70 ms` (`1.22×`)** | `37.30 → 35.70 ms` (**`1.04×`**) |
 | **i9-12900H** (`x86_64`) | `37.00 ms` | `37.17 ms` (`1.00×`) | **`31.55 ms` (`1.17×`)** | **`31.45 ms` (`1.18×`)** | `29.91 → 28.53 ms` (**`1.05×`**) |
@@ -97,7 +97,7 @@ Every receipt runs a pre/post host canary (`|drift| <= 5%` required for `canary_
 | Host | Topology | `blood-par-mt` (all cores) | `blood-par-mt` (P-cores only) | `blood-seq-1t` | `c-soa4-1t` | Canary |
 |---|---|---:|---:|---:|---:|---|
 | **M3 Max** | `12P+4E` | **`7.52 ms` (`2.74×` seq / `2.11×` C)** | — | `20.61 ms` | `15.86 ms` | `-0.89%` (`ok`) |
-| **M2 Max** | `8P+4E` | **`10.17 ms` (`2.46×` seq / `1.83×` C)** | — | `25.00 ms` | `18.58 ms` | `+4.06%` (`ok`) |
+| **M2 Max** | `8P+4E` | **`9.85 ms` (`2.43×` seq / `1.85×` C)** | — | `23.89 ms` | `18.23 ms` | `-0.92%` (`ok`) |
 | **i9-12950HX** | `8P+8E` (24t) | `19.75 ms` (`2.11×` seq) | **`18.84 ms` (`2.21×` seq)** | `41.67 ms` | `42.02 ms` | all `-13.98%` FAIL / **P-cores `+0.08%` (`ok`)** |
 | **i9-12900H** | `6P+8E` (20t) | **`21.50 ms` (`1.73×` seq / `1.80×` C)** | `22.84 ms` (`1.63×` seq) | `37.12 ms` | `38.76 ms` | all `+1.62%` (`ok`) / P-cores `-2.61%` (`ok`) |
 | **i5-7500** | `4c/4t` | **`30.13 ms` (`2.24×` seq / `2.54×` C)** | — | `67.42 ms` | `76.46 ms` | `-0.15%` (`ok`) |
@@ -107,7 +107,7 @@ Every receipt runs a pre/post host canary (`|drift| <= 5%` required for `canary_
 
 | Host | Shared Lib Size | Noop Slice Call | Batched SoA `knn2048` vs `flatbush` | `build+knn2048` vs `flatbush` | Canary |
 |---|---:|---:|---:|---:|---|
-| **M2 Max** | `229.3 KiB` (`.dylib`) | **`34.8 ns`** | `33.41` vs `49.50 ms` (**`1.48×`**) | `55.53` vs `83.98 ms` (**`1.51×`**) | `-3.14%` (`ok`) |
+| **M2 Max** | `229.3 KiB` (`.dylib`) | **`35.1 ns`** | `35.55` vs `52.53 ms` (**`1.48×`**) | `58.11` vs `85.62 ms` (**`1.47×`**) | `+3.99%` (`ok`) |
 | **M3 Max** | `229.3 KiB` (`.dylib`) | `41.6 ns` | `29.80` vs `46.51 ms` (**`1.56×`**) | `49.30` vs `75.56 ms` (**`1.53×`**) | `-0.59%` (`ok`) |
 | **i9-12900H** | `214.1 KiB` (`.so`) | `40.7 ns` | `34.92` vs `64.23 ms` (**`1.84×`**) | `86.38` vs `135.03 ms` (**`1.56×`**) | `-0.89%` (`ok`) |
 | **i9-12950HX** | `214.1 KiB` (`.so`) | `48.7 ns` | `38.91` vs `71.09 ms` (**`1.83×`**) | `91.76` vs `144.71 ms` (**`1.58×`**) | `+3.27%` (`ok`) |

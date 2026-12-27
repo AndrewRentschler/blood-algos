@@ -42,7 +42,7 @@ fi
 echo "[4/6] blood test --release (BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1)"
 BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood test --release
 
-echo "[5/6] blood test --release (--guard, --asan, --ubsan)"
+echo "[5/6] blood test --release (--guard, --asan, --ubsan, --tsan spatial_par)"
 blood test --release --guard
 if [ "$(uname -s)" = "Linux" ] && [ -z "${LSAN_OPTIONS:-}" ] && blood --version 2>&1 | grep -qE '(^|[[:space:]]|v)0\.0\.20([^0-9]|$)'; then
   # Blood 0.0.20's process-lifetime std.rt scheduler worker-slot ring buffers
@@ -56,6 +56,7 @@ else
   blood test --release --asan
 fi
 blood test --release --ubsan
+blood test --release --tsan spatial_par
 
 if command -v bun >/dev/null 2>&1; then
   echo "[6/6] bun:ffi cdylib parity, C header drift, & trap isolation check"

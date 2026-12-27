@@ -9,7 +9,7 @@ This document defines the exact ground rules—deterministic inputs, numeric edg
 ## 1. Five Guardrails That Keep the Numbers Honest
 
 1. **Same algorithms across every language.**
-   Whenever we found a better data structure or layout in Blood (32-bit Hilbert packing, SoA box columns, 4-ary branchless heap, 1-pass `RadixHeap`, 256-bucket MSB Filter-Kruskal, addressable `RadixHeap64` Dijkstra), we back-ported the identical algorithm into the C and Rust peers.
+   Whenever we found a better data structure or layout in Blood (32-bit Hilbert packing, SoA box columns, O(1) single-pass best-child kNN + `d2 == 0.0` early leaf exit, 4-ary branchless heap, 1-pass `RadixHeap`, 256-bucket MSB Filter-Kruskal, addressable `RadixHeap64` Dijkstra), we back-ported the identical algorithm into the C and Rust peers.
 
 2. **Interleaved per-round execution (51 rounds).**
    Every suite alternates engines inside each round rather than running all of Blood back-to-back and then all of C. That cancels out gradual thermal drift and background OS jitter. The `flatbush@4.9.0` peer stays hot inside a persistent `--server` Bun process after 5 warmup passes so it never pays cold-JIT startup during timed rounds.
@@ -40,11 +40,11 @@ This document defines the exact ground rules—deterministic inputs, numeric edg
 
 Rather than hiding subtle asymmetries in footnotes, we list every known difference upfront:
 
-- **`@overflow(wrap)` vs. Rust overflow checks:** Blood checks integer overflow by default, but our hot inner loops explicitly annotate `@overflow(wrap)` on validated index and bit arithmetic. That is why **unchecked `rustc -O -C panic=abort`** is our primary Rust peer, while `rust-chk` is shown secondarily for reference. All 52 tests still pass under `--ubsan`, `--asan`, `--guard`, and `BLOOD_RT_SCRUB=1`.
+- **`@overflow(wrap)` vs. Rust overflow checks:** Blood checks integer overflow by default, but our hot inner loops explicitly annotate `@overflow(wrap)` on validated index and bit arithmetic. That is why **unchecked `rustc -O -C panic=abort`** is our primary Rust peer, while `rust-chk` is shown secondarily for reference. All 52 tests still pass under `--ubsan`, `--asan`, `--guard`, `BLOOD_RT_SCRUB=1`, and `--tsan` on `spatial_par`.
 - **Extra runtime validation inside Blood graph calls:** `graph.DijkstraRunner.run_into` and `graph.tarjan_scc_csr` validate CSR offset monotonicity (and per-edge finiteness, non-negative weights, and path-sum overflow in Dijkstra) *inside* the timed library call. The C and Rust benchmark harnesses trust benchmark inputs and skip those guards.
 - **Buffer allocation & cleanup timing:** For allocating algorithms (`kruskal`, `tarjan-scc`, `louvain`, `delaunay`), internal scratch buffers are allocated and freed *inside* the timed call across all three languages, while returned output buffers are freed/dropped after stopping the timer.
 - **Delaunay exact-predicate fallback:** On rare near-degenerate triangles where fast floating-point filters are inconclusive, Blood falls back to `std.bigint.BigInt`, whereas the C and Rust peers use Shewchuk floating-point expansion arithmetic.
-- **Parallel R-Tree peer:** `bench/run_par_paired.ts` benchmarks multi-threaded Blood (`spatial_par`, `std.tasks`) against single-threaded Blood and single-threaded C (`no OpenMP/pthreads C peer built`). It measures self-scaling (`2.46×–3.40×`), not a multi-threaded C/Rust comparison.
+- **Parallel R-Tree peer:** `bench/run_par_paired.ts` benchmarks multi-threaded Blood (`spatial_par`, `std.tasks`, verified under `--tsan`) against single-threaded Blood and single-threaded C (`no OpenMP/pthreads C peer built`). It measures self-scaling (`2.43×–3.40×`), not a multi-threaded C/Rust comparison.
 
 ---
 

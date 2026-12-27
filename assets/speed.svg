@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="834" viewBox="0 0 920 834" role="img" aria-label="blood-algos M2 Max performance chart comparing safe Blood 0.0.25 against matched C and Rust">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0.5" y="0.5" width="919" height="833" rx="12" fill="#0d1117" stroke="#30363d" />
+  <text x="28" y="34" class="sans" font-size="18" font-weight="700" fill="#f0f6fc">Safe Blood 0.0.25 vs. Matched C &amp; Rust (Apple M2 Max)</text>
+  <text x="28" y="55" class="sans" font-size="12" fill="#8b949e">Relative speed (&gt; 1.00× means Blood is faster) · 0 std.Unsafe · caps: [] · 51 interleaved rounds · 100% EXACT FNV-1a parity</text>
+  <rect x="28" y="67" width="12" height="9" rx="2" fill="#58a6ff" />
+  <text x="46" y="75" class="sans" font-size="11.5" fill="#c9d1d9">vs. clang -O3 (-flto=thin)</text>
+  <rect x="214" y="67" width="12" height="9" rx="2" fill="#f0883e" />
+  <text x="232" y="75" class="sans" font-size="11.5" fill="#c9d1d9">vs. rustc -O (-C panic=abort)</text>
+  <line x1="420" y1="71.5" x2="440" y2="71.5" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="3,2" />
+  <text x="446" y="75" class="sans" font-size="11.5" fill="#c9d1d9">1.00× parity (≈ denotes overlapping 95% CI tie)</text>
+  <rect x="708.8" y="104" width="103.2" height="580" fill="#238636" fill-opacity="0.10" rx="4" />
+  <text x="716.8" y="100" class="sans" font-size="10.5" font-weight="600" fill="#3fb950">Blood faster →</text>
+  <text x="700.8" y="100" text-anchor="end" class="sans" font-size="10.5" fill="#8b949e">← Peer faster</text>
+  <line x1="296.0" y1="106" x2="296.0" y2="682" stroke="#21262d" stroke-width="1" />
+  <text x="296.0" y="700" text-anchor="middle" class="mono" font-size="10.5" font-weight="400" fill="#8b949e">0.00×</text>
+  <line x1="399.2" y1="106" x2="399.2" y2="682" stroke="#21262d" stroke-width="1" />
+  <text x="399.2" y="700" text-anchor="middle" class="mono" font-size="10.5" font-weight="400" fill="#8b949e">0.25×</text>
+  <line x1="502.4" y1="106" x2="502.4" y2="682" stroke="#21262d" stroke-width="1" />
+  <text x="502.4" y="700" text-anchor="middle" class="mono" font-size="10.5" font-weight="400" fill="#8b949e">0.50×</text>
+  <line x1="605.6" y1="106" x2="605.6" y2="682" stroke="#21262d" stroke-width="1" />
+  <text x="605.6" y="700" text-anchor="middle" class="mono" font-size="10.5" font-weight="400" fill="#8b949e">0.75×</text>
+  <line x1="708.8" y1="106" x2="708.8" y2="682" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="4,3" />
+  <text x="708.8" y="700" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#3fb950">1.00×</text>
+  <line x1="812.0" y1="106" x2="812.0" y2="682" stroke="#21262d" stroke-width="1" />
+  <text x="812.0" y="700" text-anchor="middle" class="mono" font-size="10.5" font-weight="400" fill="#8b949e">1.25×</text>
+  <text x="28" y="125" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">astar-radix</text>
+  <text x="282" y="125" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">420.5 µs</text>
+  <text x="28" y="140" class="sans" font-size="10.5" fill="#8b949e">256×256 maze · RadixHeap</text>
+  <rect x="296" y="117" width="445.2" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="125.5" class="mono" font-size="10.5" font-weight="700" fill="#79c0ff">C 1.08×</text>
+  <rect x="296" y="130" width="451.8" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="138.5" class="mono" font-size="10.5" font-weight="700" fill="#ffa657">R 1.09×</text>
+  <rect x="20" y="148" width="880" height="38" rx="4" fill="#161b22" fill-opacity="0.55" />
+  <text x="28" y="163" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">search-into-100K</text>
+  <text x="282" y="163" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">2.15 ms</text>
+  <text x="28" y="178" class="sans" font-size="10.5" fill="#8b949e">FlatRTree box query · stack queue</text>
+  <rect x="296" y="155" width="433.1" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="163.5" class="mono" font-size="10.5" font-weight="700" fill="#79c0ff">C 1.05×</text>
+  <rect x="296" y="168" width="419.3" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="176.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 1.02× ≈</text>
+  <text x="28" y="201" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">union-find</text>
+  <text x="282" y="201" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">3.50 ms</text>
+  <text x="28" y="216" class="sans" font-size="10.5" fill="#8b949e">200K nodes · 500K ops</text>
+  <rect x="296" y="193" width="401.7" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="201.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.97× ≈</text>
+  <rect x="296" y="206" width="447.8" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="214.5" class="mono" font-size="10.5" font-weight="700" fill="#ffa657">R 1.08×</text>
+  <rect x="20" y="224" width="880" height="38" rx="4" fill="#161b22" fill-opacity="0.55" />
+  <text x="28" y="239" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">astar-heap</text>
+  <text x="282" y="239" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">1.18 ms</text>
+  <text x="28" y="254" class="sans" font-size="10.5" fill="#8b949e">256×256 maze · 4-ary heap</text>
+  <rect x="296" y="231" width="387.1" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="239.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.94×</text>
+  <rect x="296" y="244" width="426.2" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="252.5" class="mono" font-size="10.5" font-weight="700" fill="#ffa657">R 1.03×</text>
+  <text x="28" y="277" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">grid-edt</text>
+  <text x="282" y="277" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">1.00 ms</text>
+  <text x="28" y="292" class="sans" font-size="10.5" fill="#8b949e">256×256 exact squared EDT</text>
+  <rect x="296" y="269" width="392.9" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="277.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.95×</text>
+  <rect x="296" y="282" width="418.2" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="290.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 1.01× ≈</text>
+  <rect x="20" y="300" width="880" height="38" rx="4" fill="#161b22" fill-opacity="0.55" />
+  <text x="28" y="315" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">kruskal</text>
+  <text x="282" y="315" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">2.72 ms</text>
+  <text x="28" y="330" class="sans" font-size="10.5" fill="#8b949e">50K V / 250K E · Filter-Kruskal</text>
+  <rect x="296" y="307" width="333.8" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="315.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.81×</text>
+  <rect x="296" y="320" width="419.6" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="328.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 1.02× ≈</text>
+  <text x="28" y="353" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">knn-uniform-k100</text>
+  <text x="282" y="353" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">14.03 ms</text>
+  <text x="28" y="368" class="sans" font-size="10.5" fill="#8b949e">1M boxes · 2,048 queries</text>
+  <rect x="296" y="345" width="378.4" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="353.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.92×</text>
+  <rect x="296" y="358" width="400.4" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="366.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.97×</text>
+  <rect x="20" y="376" width="880" height="38" rx="4" fill="#161b22" fill-opacity="0.55" />
+  <text x="28" y="391" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">knn-line-k100</text>
+  <text x="282" y="391" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">33.02 ms</text>
+  <text x="28" y="406" class="sans" font-size="10.5" fill="#8b949e">1M diagonal · 2,048 queries</text>
+  <rect x="296" y="383" width="381.1" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="391.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.92×</text>
+  <rect x="296" y="396" width="394.9" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="404.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.96× ≈</text>
+  <text x="28" y="429" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">dijkstra</text>
+  <text x="282" y="429" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">3.99 ms</text>
+  <text x="28" y="444" class="sans" font-size="10.5" fill="#8b949e">50K V / 250K E · RadixHeap64</text>
+  <rect x="296" y="421" width="373.5" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="429.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.90×</text>
+  <rect x="296" y="434" width="378.6" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="442.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.92×</text>
+  <rect x="20" y="452" width="880" height="38" rx="4" fill="#161b22" fill-opacity="0.55" />
+  <text x="28" y="467" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">louvain</text>
+  <text x="282" y="467" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">1.36 ms</text>
+  <text x="28" y="482" class="sans" font-size="10.5" fill="#8b949e">2K V / 25K E communities</text>
+  <rect x="296" y="459" width="365.4" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="467.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.89×</text>
+  <rect x="296" y="472" width="385.8" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="480.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.93×</text>
+  <text x="28" y="505" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">delaunay</text>
+  <text x="282" y="505" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">12.24 ms</text>
+  <text x="28" y="520" class="sans" font-size="10.5" fill="#8b949e">50K pts · BigInt exact fallback</text>
+  <rect x="296" y="497" width="351.7" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="505.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.85×</text>
+  <rect x="296" y="510" width="366.2" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="518.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.89×</text>
+  <rect x="20" y="528" width="880" height="38" rx="4" fill="#161b22" fill-opacity="0.55" />
+  <text x="28" y="543" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">tarjan-scc</text>
+  <text x="282" y="543" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">2.05 ms</text>
+  <text x="28" y="558" class="sans" font-size="10.5" fill="#8b949e">50K V / 250K E · CSR</text>
+  <rect x="296" y="535" width="345.5" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="543.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.84×</text>
+  <rect x="296" y="548" width="381.5" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="556.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.92×</text>
+  <text x="28" y="581" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">goal-bounds-bake64</text>
+  <text x="282" y="581" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">40.21 ms</text>
+  <text x="28" y="596" class="sans" font-size="10.5" fill="#8b949e">64×64 SWAR · split kernels</text>
+  <rect x="296" y="573" width="326.8" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="581.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.79×</text>
+  <rect x="296" y="586" width="400.0" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="594.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.97×</text>
+  <rect x="20" y="604" width="880" height="38" rx="4" fill="#161b22" fill-opacity="0.55" />
+  <text x="28" y="619" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">build-uniform-1M</text>
+  <text x="282" y="619" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">24.98 ms</text>
+  <text x="28" y="634" class="sans" font-size="10.5" fill="#8b949e">1M boxes · 1T --lto thin</text>
+  <rect x="296" y="611" width="307.3" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="619.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.74×</text>
+  <rect x="296" y="624" width="402.7" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="632.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.98×</text>
+  <text x="28" y="657" class="mono" font-size="12" font-weight="600" fill="#f0f6fc">hex-bfs</text>
+  <text x="282" y="657" text-anchor="end" class="mono" font-size="11" fill="#79c0ff">254.8 µs</text>
+  <text x="28" y="672" class="sans" font-size="10.5" fill="#8b949e">r=128 disc · tight int loop</text>
+  <rect x="296" y="649" width="248.0" height="10" rx="2.5" fill="#58a6ff" />
+  <text x="822" y="657.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">C 0.60×</text>
+  <rect x="296" y="662" width="339.3" height="10" rx="2.5" fill="#f0883e" />
+  <text x="822" y="670.5" class="mono" font-size="10.5" font-weight="500" fill="#c9d1d9">R 0.82×</text>
+  <rect x="28" y="722" width="424.0" height="68" rx="8" fill="#161b22" stroke="#30363d" />
+  <text x="42" y="743" class="sans" font-size="11.5" font-weight="600" fill="#8b949e">Parallel 1M R-Tree Build (spatial_par · caps: [.Scheduler] · 0 Unsafe)</text>
+  <text x="42" y="765" class="mono" font-size="15" font-weight="700" fill="#3fb950">9.85 ms <tspan class="sans" font-size="12" font-weight="500" fill="#c9d1d9">(2.43× seq Blood · 1.85× 1T C)</tspan></text>
+  <text x="42" y="780" class="sans" font-size="10.5" fill="#8b949e">Verified data-race-free under blood test --release --tsan spatial_par</text>
+  <rect x="468.0" y="722" width="424.0" height="68" rx="8" fill="#161b22" stroke="#30363d" />
+  <text x="482.0" y="743" class="sans" font-size="11.5" font-weight="600" fill="#8b949e">Zero-Unsafe C ABI Bridge (--emit cdylib · bun:ffi vs. flatbush@4.9.0)</text>
+  <text x="482.0" y="765" class="mono" font-size="15" font-weight="700" fill="#3fb950">1.48× faster <tspan class="sans" font-size="12" font-weight="500" fill="#c9d1d9">(35.55 ms vs. 52.53 ms)</tspan></text>
+  <text x="482.0" y="780" class="sans" font-size="10.5" fill="#8b949e">229 KiB .dylib · 35.1 ns/call · _setjmp trap firewall (code=9)</text>
+  <text x="28" y="816" class="sans" font-size="10.5" fill="#6e7681">Generated from bench/results/{rtree,algos,wave4,rtree-par}-paired.json &amp; ffi-bench.json via bun scripts/gen_chart.ts · All canaries green (|drift| ≤ 5%).</text>
+</svg>
