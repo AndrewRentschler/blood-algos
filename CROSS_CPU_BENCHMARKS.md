@@ -1,41 +1,65 @@
 # Cross-CPU & Cross-ISA Benchmarks (`blood 0.0.25`)
 
-Apples-to-apples **51-round interleaved** benchmark sweep of **100% safe Blood (`blood 0.0.25`, store vintage `#e480e909`)** across **6 distinct CPUs spanning 2 ISAs (ARM64 + x86_64) and 4 Intel/Apple microarchitecture generations** against matched **`clang -O3 -flto=thin`**, **`rustc -O -C panic=abort`** (unchecked primary peer + `-C overflow-checks=yes` secondary), and FTL-warmed **`flatbush@4.9.0`**.
+Benchmarking a compiler on a single Apple Silicon laptop only tells half the story. Apple's huge 16 MiB L2 cache, ARM64 instruction set, unified memory, and Apple Clang 21 behave very differently from Intel desktop, mobile hybrid, and dual-socket Xeon server CPUs running Linux `x86_64`.
 
-All **38 raw JSON receipts** (`6` canonical Apple M2 Max receipts in [`bench/results/`](bench/results/) + `32` additional receipts in [`bench/results/xcpu/`](bench/results/xcpu/)) are included verbatim so every median, 95% bootstrap CI, p99 tail, checksum, and canary drift can be verified programmatically.
+To see how **`blood 0.0.25`** (`#e480e909`) holds up in the real world, we ran our entire 51-round interleaved suite—unchanged, 100% safe Blood (`0` `std.Unsafe`)—across **6 distinct CPUs spanning 2 ISAs (ARM64 and x86_64) and 4 microarchitecture generations**.
 
----
-
-## 1. Headline Findings Across 6 CPUs
-
-1. **30/30 Bit-Exact Cross-ISA Determinism (ARM64 + x86_64):** Every 64-bit FNV-1a full-slice output checksum (`16/16` R-Tree, `8/8` Search/Graph, `6/6` Grids/JPS+/SWAR/Louvain/Delaunay, plus `9/9` `bun:ffi` + `_setjmp` trap isolation) is **bit-for-bit identical across all 6 CPUs** and across Blood, C, Rust, and `flatbush@4.9.0`.
-2. **Inverse LTO vs. PGO Behavior Between ARM64 and x86_64:**
-   - On **Apple Silicon ARM64** (`M2 Max`, `M3 Max`), `--lto full` alone unlocks **`+15%–24%`** on `build-uniform-1M` (`24.28 → 19.55 ms`, `20.68 → 18.02 ms`), and adding PGO adds `0%–1%`.
-   - On **all 4 Intel `x86_64` CPUs**, `--lto full` yields **`1.00×` (`0%`)**, whereas **2-stage `--pgo` unlocks `+16%–22%` on `build-uniform-1M` AND `+4%–7%` on `knn-into-line-1M-k100`** across every generation (Broadwell, Kaby Lake, Alder Lake-P, Alder Lake-HX).
-3. **Native x86_64 AVX2/FMA Emission & `5.4×` Smaller Linux ELF Binaries Than Rust:** Without any extra CPU flag, `blood build --release --lto thin` automatically emits **`1,189` AVX2/FMA/`ymm` instructions** in `bench_rtree` (`clang 18 -march=native`: `228–269`; `rustc -C target-cpu=native`: `1,199–1,709`). On Linux `x86_64`, Blood's `bench_rtree` ELF binary is **`402.3 KiB` (`411,992 B`)** vs. Rust's **`2.18 MiB` (`2,231,248 B`)** (**`5.4×` smaller**), and `libblood_algos_ffi.so` is **`214.1 KiB` (`219,248 B`)**.
-4. **Broad Linux `x86_64` Wins Over `clang 18` & Unchecked Rust:** Across all 4 Linux `x86_64` CPUs, safe Blood (`--lto thin`) beats unchecked Rust on **`build-uniform-1M` (`1.15×–1.19×`)**, **`build-line-1M` (`1.15×–1.26×`)**, **`knn-into-uniform-1M-k1` (`1.02×–1.18×`)**, **`knn-into-uniform-1M-k20` (`1.05×–1.15×`)**, **`tarjan-scc` (`1.06×–1.14×`)**, and **`kruskal` (`1.24×–1.27×`)**—and beats `clang 18 -O3 -march=native` on `tarjan-scc` (`1.09×–1.15×`), `kruskal` (`1.06×–1.14×`), and `build-1M` on 3 of 4 x86_64 CPUs (`1.01×–1.16×`, and `1.12×` on Broadwell once PGO is enabled).
-   - *Fairness note:* On Linux Ubuntu 24.04, C peers compile with distro `clang 18.1.3` + `glibc 2.39 malloc` (and Broadwell uses `rustc 1.84.1`), whereas macOS uses `Apple clang 21.0.0`. Blood's bundled allocator and newer LLVM backend contribute materially to the Linux allocation/build/graph wins; exact per-host compiler versions are listed below.
+All **38 raw JSON receipts** (`6` canonical M2 Max receipts in [`bench/results/`](bench/results/) and `32` cross-CPU receipts in [`bench/results/xcpu/`](bench/results/xcpu/)) are checked in verbatim so every number below is independently verifiable.
 
 ---
 
-## 2. Test Hardware, Compiler Versions & Canary Disclosures
+## What Changed When We Left Apple Silicon (4 Big Findings)
 
-| Hardware Profile | CPU / Cache / Pinning | OS & Peer Compilers (`Blood 0.0.25` all hosts) | Test Suite & Canary Health (`|drift| <= 5%`) |
+### 1. Bit-Exact Determinism Across ARM64 and x86_64
+Every single 64-bit FNV-1a full-slice output checksum—**30/30 workloads** across R-Tree, search, graph, grid, and Delaunay suites, plus **9/9 `bun:ffi` exports** and `_setjmp` trap code `9` recovery—is **bit-for-bit identical across all 6 CPUs** and across Blood, C, Rust, and `flatbush@4.9.0`.
+
+### 2. ARM64 Loves `--lto full`; Intel `x86_64` Loves `--pgo`
+Running the exact same 4-profile LTO/PGO matrix on every CPU turned up our most surprising compiler result:
+
+- On **Apple Silicon ARM64** (`M2 Max`, `M3 Max`), switching from `--lto thin` to `--lto full` alone makes `build-uniform-1M` **`15%–24%` faster** (`24.28 → 19.55 ms` on M2 Max; `20.68 → 18.02 ms` on M3 Max). Adding PGO on top moves the needle by `0%–1%`.
+- On **all four Intel `x86_64` CPUs** (Broadwell, Kaby Lake, Alder Lake-P, Alder Lake-HX), `--lto full` yields **`1.00×` (`0%`)**, while **2-stage `--pgo` unlocks `+16%–22%` on `build-uniform-1M` AND `+4%–7%` on `knn-into-line-1M-k100`**.
+
+Unlike `blood 0.0.20` (where mixed PGO regressed `build-uniform-1M` by `6%–8%`), `blood 0.0.25 --lto full --pgo` wins cleanly on every single CPU we tested.
+
+### 3. Strong Linux `x86_64` Wins—and an Honest Allocator Caveat
+Without any extra `--cpu` flag, `blood 0.0.25 build --release --lto thin` automatically emits **`1,189` native AVX2/FMA (`ymm`) instructions** in `bench_rtree` (`clang 18 -march=native`: `228–269`; `rustc -C target-cpu=native`: `1,199–1,709`). Its Linux ELF binaries are also **`5.4×` smaller than Rust** (`402.3 KiB` vs. `2.18 MiB` for `bench_rtree`, and `214.1 KiB` for `libblood_algos_ffi.so`).
+
+On all four Linux `x86_64` hosts, safe Blood beats unchecked Rust on `build-uniform-1M` (`1.15×–1.19×`), `build-line-1M` (`1.15×–1.26×`), `knn-into-uniform-1M-k1` (`1.02×–1.18×`), `knn-into-uniform-1M-k20` (`1.05×–1.15×`), `tarjan-scc` (`1.06×–1.14×`), and `kruskal` (`1.24×–1.27×`). It also beats `clang 18` on `tarjan-scc` (`1.09×–1.15×`), `kruskal` (`1.06×–1.14×`), and `build-1M` on 3 of 4 x86_64 CPUs (`1.01×–1.16×`, and `1.12×` on Broadwell with PGO).
+
+> [!IMPORTANT]
+> **Linux peer fairness caveat:** On Ubuntu 24.04, C peers compile with distro `clang 18.1.3` linked against `glibc 2.39 malloc` (and Broadwell ran `rustc 1.84.1`), whereas macOS uses `Apple clang 21.0.0`. Blood's bundled allocator and newer LLVM backend contribute materially to its Linux build/graph wins over `clang 18`. Always read Linux `Blood / C` ratios with that toolchain gap in mind.
+
+### 4. Hybrid Alder Lake Cores Split Parallel Scaling Two Ways
+Our parallel 1M R-Tree builder (`spatial_par`, `std.tasks`) uses barrier-synchronized histogram and scatter stages, which makes it sensitive to straggler threads:
+
+- On **`i9-12950HX` (`8P+8E`, 24 threads)**, pinning to **P-cores only (`0-15`)** beats running on all 24 threads (**`18.84 ms`** vs. `19.75 ms`) because the slower E-cores become barrier stragglers.
+- On **`i9-12900H` (`6P+8E`, 20 threads)**, 6 P-cores alone leave DRAM bandwidth on the table, so **all 20 threads win** (**`21.50 ms`** vs. `22.84 ms`).
+
+---
+
+## Hardware Profiles, Peer Compilers & Canary Health
+
+Every receipt runs a pre/post host canary (`|drift| <= 5%` required for `canary_ok: true`). All three non-green cross-CPU receipts are kept in the repository and flagged honestly below.
+
+| Hardware Profile | CPU, Cache & Pinning | OS & Peer Compilers (`Blood 0.0.25` all hosts) | Verification & Canary Status |
 |---|---|---|---|
-| **Apple M2 Max** (`bench/results/*.json`) | `8P+4E` (12c), 32 GiB RAM, 16 MiB L2 | macOS 27.3 · Apple clang 21.0.0 · rustc 1.88.0 · Bun 1.4.6 | `52/52` all 4 sanitizers · **6/6 green** (`-3.14%` to `+4.06%`) |
-| **Apple M3 Max** (`xcpu/m3max/`) | `12P+4E` (16c), 64 GiB RAM | macOS 27.2.1 · Apple clang 21.0.0 · rustc 1.99.0 · Bun 1.4.2 | `52/52` all 4 sanitizers · **6/6 green** (`-3.00%` to `+0.84%`) |
-| **Intel Core i9-12900H** (`xcpu/i9-12900h/`) | Alder Lake-P `6P+8E` (20t), 24 MiB L3; 1T pinned to P-cores (`0-11`) | Ubuntu 24.04.5 container · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` SCRUB/guard/ubsan* · **6/7 green** (`rtree` `-10.38%` FAIL — turbo cool-down) |
-| **Intel Core i9-12950HX** (`xcpu/i9-12950hx/`) | Alder Lake-HX `8P+8E` (24t), 30 MiB L3; 1T pinned to P-cores (`0-15`); **shared host (load ~4.1)** | Ubuntu 24.04.5 container · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` SCRUB/guard/ubsan* · **6/7 green** (`rtree-par` all-core `-13.98%` FAIL; `par-pcores` `+0.08%` ok) |
-| **Intel Core i5-7500** (`xcpu/i5-7500/`) | Kaby Lake `4c/4t` (3.4–3.8 GHz), 6 MiB L3, dedicated idle host | Ubuntu 24.04.1 · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` all 4 sanitizers (full LSan) · **6/6 green** (`-1.18%` to `+0.17%`) |
-| **2× Xeon E5-2697 v4** (`xcpu/broadwell/`) | Broadwell-EP `18c/36t` per socket, 45 MiB L3/socket; pinned `numactl --cpunodebind=1 --membind=1`, `schedutil` | Ubuntu 24.04.1 · clang 18.1.3 · **rustc 1.84.1** · Bun 1.5.0 | `52/52` all 4 sanitizers (full LSan) · **5/6 green** (`rtree-par` `-9.85%` FAIL — `schedutil` ring ramp) |
+| **Apple M2 Max** ([`bench/results/`](bench/results/)) | `8P+4E` (12c), 32 GiB RAM, 16 MiB L2 | macOS 27.3 · Apple clang 21.0.0 · rustc 1.88.0 · Bun 1.4.6 | `52/52` all 4 sanitizers · **6/6 green** (`-3.14%` to `+4.06%`) |
+| **Apple M3 Max** ([`xcpu/m3max/`](bench/results/xcpu/m3max/)) | `12P+4E` (16c), 64 GiB RAM | macOS 27.2.1 · Apple clang 21.0.0 · rustc 1.99.0 · Bun 1.4.2 | `52/52` all 4 sanitizers · **6/6 green** (`-3.00%` to `+0.84%`) |
+| **Intel Core i9-12900H** ([`xcpu/i9-12900h/`](bench/results/xcpu/i9-12900h/)) | Alder Lake-P `6P+8E` (20t), 24 MiB L3; 1T pinned to P-cores (`0-11`) | Ubuntu 24.04.5 container · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` SCRUB/guard/ubsan* · **6/7 green** (`rtree` `-10.38%` FAIL — turbo cool-down) |
+| **Intel Core i9-12950HX** ([`xcpu/i9-12950hx/`](bench/results/xcpu/i9-12950hx/)) | Alder Lake-HX `8P+8E` (24t), 30 MiB L3; 1T pinned to P-cores (`0-15`); **shared host (load ~4.1)** | Ubuntu 24.04.5 container · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` SCRUB/guard/ubsan* · **6/7 green** (`rtree-par` all-core `-13.98%` FAIL; `par-pcores` `+0.08%` ok) |
+| **Intel Core i5-7500** ([`xcpu/i5-7500/`](bench/results/xcpu/i5-7500/)) | Kaby Lake `4c/4t` (3.4–3.8 GHz), 6 MiB L3, dedicated idle host | Ubuntu 24.04.1 · clang 18.1.3 · rustc 1.101.0 · Bun 1.5.0 | `52/52` all 4 sanitizers (full LSan) · **6/6 green** (`-1.18%` to `+0.17%`) |
+| **2× Xeon E5-2697 v4** ([`xcpu/broadwell/`](bench/results/xcpu/broadwell/)) | Broadwell-EP `18c/36t`/socket, 45 MiB L3/socket; pinned to Socket 1 (`numactl`), `schedutil` | Ubuntu 24.04.1 · clang 18.1.3 · **rustc 1.84.1** · Bun 1.5.0 | `52/52` all 4 sanitizers (full LSan) · **5/6 green** (`rtree-par` `-9.85%` FAIL — `schedutil` ring ramp) |
 
-*\*Unprivileged containerd seccomp blocks `SYS_PTRACE` required by Linux LeakSanitizer under `--asan`; bare-metal Linux `--asan` + unsuppressed LSan passed `52/52` on both Ubuntu 24.04 bare-metal hosts (`i5-7500`, `Xeon E5-2697 v4`) and GitHub Actions CI.*
+*\*Unprivileged containerd seccomp blocks `SYS_PTRACE` required by Linux LeakSanitizer under `--asan`. Full unsuppressed Linux `--asan` + LSan passed `52/52` on both bare-metal Ubuntu 24.04 hosts (`i5-7500`, `Xeon E5-2697 v4`) and GitHub Actions CI.*
 
-> **Reading note on `i9-12950HX`:** Because the `i9-12950HX` machine ran concurrent background services (`load_before ≈ 4.1`), its absolute single-thread latencies are slower than the quieter `i9-12900H` (`load ≈ 1.7`). Interleaved peer ratios (`Blood / C`, `Blood / Rust`) remain valid because peers alternate inside each round; absolute single-thread scaling across generations is best read from `M2 Max`, `M3 Max`, `i9-12900H`, `i5-7500`, and `Xeon E5-2697 v4`.
+> [!NOTE]
+> **Reading `i9-12950HX`:** Because the `i9-12950HX` host ran concurrent background services (`load_before ≈ 4.1`), its raw single-thread latencies are slower than the quieter `i9-12900H` (`load ≈ 1.7`). Interleaved peer ratios (`Blood / C`, `Blood / Rust`) remain valid because peers alternate every round; for absolute single-thread scaling across CPU generations, compare `M2 Max`, `M3 Max`, `i9-12900H`, `i5-7500`, and `Xeon E5-2697 v4`.
 
 ---
 
-## 3. Single-Thread Latency & Peer Speedups (`Blood 0.0.25 --lto thin`, `>1.00×` = Blood Faster)
+## Reference Tables
+
+### 1. Single-Thread Latency & Peer Speedups (`--lto thin`, `>1.00×` = Blood Faster)
 
 | Benchmark | M2 Max | M3 Max | i9-12900H | i9-12950HX *(shared)* | i5-7500 | Xeon E5-2697 v4 |
 |---|---|---|---|---|---|---|
@@ -57,9 +81,7 @@ All **38 raw JSON receipts** (`6` canonical Apple M2 Max receipts in [`bench/res
 
 *†`rtree-i9-12900h.json` recorded `-10.38%` canary drift (`canary_ok: false`, Intel turbo cool-down); all other 5 R-Tree receipts passed `canary_ok: true`.*
 
----
-
-## 4. LTO & 2-Stage PGO Across ARM64 vs. x86_64 (`6/6` Green Canaries)
+### 2. LTO and 2-Stage PGO Matrix (`6/6` Green Canaries)
 
 | Host (ISA) | `build-uniform-1M`: `thin` | `--lto full` | `--lto thin --pgo` | `--lto full --pgo` | `knn-into-line-1M-k100`: `thin` → `full_pgo` |
 |---|---:|---:|---:|---:|---|
@@ -70,13 +92,7 @@ All **38 raw JSON receipts** (`6` canonical Apple M2 Max receipts in [`bench/res
 | **i5-7500** (`x86_64`) | `67.37 ms` | `67.25 ms` (`1.00×`) | **`58.10 ms` (`1.16×`)** | **`58.07 ms` (`1.16×`)** | `46.09 → 43.58 ms` (**`1.06×`**) |
 | **Xeon E5-2697 v4** (`x86_64`) | `124.81 ms` | `124.97 ms` (`1.00×`) | **`106.24 ms` (`1.17×`)** | **`106.12 ms` (`1.18×`)** | `69.69 → 65.08 ms` (**`1.07×`**) |
 
-Notice that on **`blood 0.0.25`** (unlike `0.0.20`, where mixed PGO regressed `build-uniform-1M` by `6%–8%`), `--lto full --pgo` delivers a **consistent `+15%–25%` build win across all 6 CPUs** with zero `build-uniform-1M` regression—and on x86_64, `full_pgo` pushes `build-uniform-1M` ahead of `clang 18 -O3 -march=native` on all 4 Intel CPUs (`1.12×` on Broadwell, `1.22×–1.31×` on Alder Lake & Kaby Lake).
-
----
-
-## 5. Parallel `spatial_par` Scaling & Zero-Unsafe `bun:ffi` (`6` CPUs)
-
-### Parallel 1M R-Tree Build (`build-uniform-1M`, `caps: [.Scheduler]`, `0 std.Unsafe`)
+### 3. Parallel 1M R-Tree Build (`spatial_par`, `caps: [.Scheduler]`, `0 std.Unsafe`)
 
 | Host | Topology | `blood-par-mt` (all cores) | `blood-par-mt` (P-cores only) | `blood-seq-1t` | `c-soa4-1t` | Canary |
 |---|---|---:|---:|---:|---:|---|
@@ -87,9 +103,7 @@ Notice that on **`blood 0.0.25`** (unlike `0.0.20`, where mixed PGO regressed `b
 | **i5-7500** | `4c/4t` | **`30.13 ms` (`2.24×` seq / `2.54×` C)** | — | `67.42 ms` | `76.46 ms` | `-0.15%` (`ok`) |
 | **Xeon E5-2697 v4** | `18c/36t` (1 socket) | **`36.47 ms` (`3.40×` seq / `3.27×` C)** | — | `124.14 ms` | `119.35 ms` | `-9.85%` FAIL (`schedutil` ring ramp) |
 
-*Hybrid Alder Lake takeaway:* On `8P+8E` (`i9-12950HX`), pinning `spatial_par` to P-cores only (`0-15`) beats all-24-thread execution (`18.84` vs `19.75 ms`) because E-cores act as barrier stragglers in the parallel histogram/scatter stages; on `6P+8E` (`i9-12900H`), 6 P-cores alone leave memory bandwidth unused so all 20 threads win (`21.50` vs `22.84 ms`).
-
-### Zero-Unsafe `bun:ffi` Bridge (`9/9 EXACT` + Trap Code `9` Isolation Everywhere, `6/6` Green Canaries)
+### 4. Zero-Unsafe `bun:ffi` Bridge (`9/9 EXACT` + Trap Code `9` Everywhere, `6/6` Green Canaries)
 
 | Host | Shared Lib Size | Noop Slice Call | Batched SoA `knn2048` vs `flatbush` | `build+knn2048` vs `flatbush` | Canary |
 |---|---:|---:|---:|---:|---|
