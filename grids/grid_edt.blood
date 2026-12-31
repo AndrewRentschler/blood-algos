@@ -1,7 +1,7 @@
 // Kernel: Felzenszwalb-Huttenlocher 2D squared EDT separates row-major column scans and cancellation-safe 1D parabolic envelopes.
 // Reference: grids/grid_edt_tests.blood#brute_edt_sq
 // Test: verify_suite/wave4_verify_tests.blood#verify.compare: grid_edt & parabolic_envelope_2d vs brute force (200 trials)
-namespace grids
+namespace blood_algos.grids
 
 pub struct GridRegionsResult {
     pub labels: Vec<i32>

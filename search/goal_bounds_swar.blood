@@ -1,4 +1,4 @@
-namespace search
+namespace blood_algos.search
 
 pub const GB_EMPTY_MIN: i16 = 32_767i16
 pub const GB_EMPTY_MAX: i16 = -32_768i16

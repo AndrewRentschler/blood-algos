@@ -1,4 +1,4 @@
-namespace core
+namespace blood_algos.core
 
 @derive(Copy, Eq, Hash)
 priv struct HeapState {

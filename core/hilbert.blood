@@ -1,7 +1,7 @@
 // Kernel: 32-bit Skilling Hilbert curve encoding uses branchless SWAR prefix XORs for spatial packing.
 // Reference: spatial/oracle.blood#brute_knn_f64
 // Test: spatial/rtree_tests.blood#matches exact oracle on uniform, clustered, grid, and line (N=1000, k=1,5,20,100) + search parity
-namespace core
+namespace blood_algos.core
 
 /// Branchless 2D Morton and 32-bit Skilling Hilbert curve encoders (SWAR prefix method).
 @inline @overflow(wrap)

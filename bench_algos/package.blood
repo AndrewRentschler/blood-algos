@@ -3,8 +3,8 @@ Package {
     entry: "bench_algos.main"
     caps: [.Env, .Stdio, .Clock]
     deps: [
-        Dep { name: "core" }
-        Dep { name: "search" }
-        Dep { name: "graph" }
+        Dep { name: "blood_algos.core" }
+        Dep { name: "blood_algos.search" }
+        Dep { name: "blood_algos.graph" }
     ]
 }

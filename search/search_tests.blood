@@ -1,4 +1,4 @@
-namespace search
+namespace blood_algos.search
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn zero_alloc_astar_check(mut a: GridAStar, blocked: [u8], mut out: [i32]) -> u64 {

@@ -1,7 +1,7 @@
 // Kernel: FlatRTree uses SoA box columns, 32-bit Hilbert packing, and dual-heap 4-ary kNN with zero steady-state allocations.
 // Reference: spatial/oracle.blood#brute_knn_f64
 // Test: verify_suite/rtree_verify_tests.blood#verify.compare differential fuzzing on FlatRTree (node_size=4 & 16, -0.0, search_into, neighbors_into, collides)
-namespace spatial
+namespace blood_algos.spatial
 
 /// Safe zero-`unsafe` Blood `FlatRTree` with SoA box columns (`bx0`, `by0`, `bx1`, `by1`).
 /// Node-indexed `level_bounds` eliminates `× 4` / `>> 2` shifts in hot traversal loops; each
@@ -26,8 +26,8 @@ pub struct FlatRTree {
     priv knn_lvl: Vec<u8>
     priv k_dist: Vec<f64>
     priv k_id: Vec<i32>
-    priv heap: core.NumericMinHeap
-    priv k_heap: core.NumericMinHeap
+    priv heap: blood_algos.core.NumericMinHeap
+    priv k_heap: blood_algos.core.NumericMinHeap
 }
 
 @derive(Copy, Eq, Show)
@@ -131,8 +131,8 @@ priv fn build_from_flat_m(coords: [f64], count: u64, node_size_arg: u64, mut_mod
         knn_dist: Vec.filled<f64>(stack_cap, 0.0),
         k_dist: Vec.filled<f64>(32u64, 0.0),
         k_id: Vec.filled<i32>(32u64, 0i32),
-        heap: core.NumericMinHeap.new(if count < 256u64 { if count < 16u64 { 16u64 } else { count } } else { 256u64 }),
-        k_heap: core.NumericMinHeap.new(if count < 128u64 { if count < 16u64 { 16u64 } else { count } } else { 128u64 }),
+        heap: blood_algos.core.NumericMinHeap.new(if count < 256u64 { if count < 16u64 { 16u64 } else { count } } else { 256u64 }),
+        k_heap: blood_algos.core.NumericMinHeap.new(if count < 128u64 { if count < 16u64 { 16u64 } else { count } } else { 128u64 }),
     }
     if count == 0u64 { return tree }
 
@@ -271,8 +271,8 @@ pub fn FlatRTree.build_from_sorted_soa(
         knn_dist: Vec.filled<f64>(stack_cap, 0.0),
         k_dist: Vec.filled<f64>(32u64, 0.0),
         k_id: Vec.filled<i32>(32u64, 0i32),
-        heap: core.NumericMinHeap.new(if count < 256u64 { if count < 16u64 { 16u64 } else { count } } else { 256u64 }),
-        k_heap: core.NumericMinHeap.new(if count < 128u64 { if count < 16u64 { 16u64 } else { count } } else { 128u64 }),
+        heap: blood_algos.core.NumericMinHeap.new(if count < 256u64 { if count < 16u64 { 16u64 } else { count } } else { 256u64 }),
+        k_heap: blood_algos.core.NumericMinHeap.new(if count < 128u64 { if count < 16u64 { 16u64 } else { count } } else { 128u64 }),
     }
     if count > 0u64 { tree.build_levels() }
     tree
@@ -312,9 +312,9 @@ priv fn compute_hilbert32_perm(coords: [f64], count: u64, min_x: f64, min_y: f64
         let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
         let hx: u32 = quantize_hilbert32_axis(dx_f, inv_w)
         let hy: u32 = quantize_hilbert32_axis(dy_f, inv_h)
-        values[i] = core.hilbert_xy32(hx, hy)
+        values[i] = blood_algos.core.hilbert_xy32(hx, hy)
     }
-    core.radix_sort_u32_perm(values.view_of(), count)
+    blood_algos.core.radix_sort_u32_perm(values.view_of(), count)
 }
 
 @overflow(wrap)
@@ -807,8 +807,8 @@ priv fn knn_exact_band(
     max_d_init: f64,
     rem: u64,
     write_off: u64,
-    mut heap: core.NumericMinHeap,
-    mut k_heap: core.NumericMinHeap,
+    mut heap: blood_algos.core.NumericMinHeap,
+    mut k_heap: blood_algos.core.NumericMinHeap,
     mut out: [i32],
 ) -> u64 {
     let leaf_end: u64 = num_items
@@ -906,8 +906,8 @@ priv fn knn_exact_slices(
     qy: f64,
     max_dist: f64,
     cap: u64,
-    mut heap: core.NumericMinHeap,
-    mut k_heap: core.NumericMinHeap,
+    mut heap: blood_algos.core.NumericMinHeap,
+    mut k_heap: blood_algos.core.NumericMinHeap,
     mut out: [i32],
 ) -> u64 {
     let lim: f64 = std.f64.from_bits(0x1ff0_0000_0000_0000u64) // 2^-512
@@ -1262,8 +1262,8 @@ priv fn knn_heap_slices(
     qy: f64,
     max_d2_init: f64,
     cap: u64,
-    mut heap: core.NumericMinHeap,
-    mut k_heap: core.NumericMinHeap,
+    mut heap: blood_algos.core.NumericMinHeap,
+    mut k_heap: blood_algos.core.NumericMinHeap,
     mut out: [i32],
 ) -> (u64, bool) {
     let total: u64 = bx0.len
@@ -1533,8 +1533,8 @@ pub fn query_knn_soa_batch(
             if std.f64.is_finite(qx) && std.f64.is_finite(qy) {
                 let (g, needs_exact) = knn1_slices_m(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_d2, mut kpv, mut kdv, mut klv, mut rv, 0u8)
                 got = if needs_exact {
-                    let eh = core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
-                    let ek = core.NumericMinHeap.new(16u64)
+                    let eh = blood_algos.core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
+                    let ek = blood_algos.core.NumericMinHeap.new(16u64)
                     knn_exact_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_dist, limit, mut eh, mut ek, mut rv)
                 } else { g }
             }
@@ -1563,8 +1563,8 @@ pub fn query_knn_soa_batch(
             if std.f64.is_finite(qx) && std.f64.is_finite(qy) {
                 let (g, needs_exact) = knn_small_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_d2, limit, mut kpv, mut kdv, mut klv, mut tdv, mut tiv, mut rv)
                 got = if needs_exact {
-                    let eh = core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
-                    let ek = core.NumericMinHeap.new(32u64)
+                    let eh = blood_algos.core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
+                    let ek = blood_algos.core.NumericMinHeap.new(32u64)
                     knn_exact_slices(bx0_s, by0_s, bx1_s, by1_s, idx_s, bnd_s, num_items, node_size, qx, qy, max_dist, limit, mut eh, mut ek, mut rv)
                 } else { g }
             }
@@ -1575,8 +1575,8 @@ pub fn query_knn_soa_batch(
         }
         return (total, true)
     }
-    let heap = core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
-    let k_heap = core.NumericMinHeap.new(if num_items < 128u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 128u64 })
+    let heap = blood_algos.core.NumericMinHeap.new(if num_items < 256u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 256u64 })
+    let k_heap = blood_algos.core.NumericMinHeap.new(if num_items < 128u64 { if num_items < 16u64 { 16u64 } else { num_items } } else { 128u64 })
     for qi in 0u64..q_count {
         let qx: f64 = queries[qi * 2u64]
         let qy: f64 = queries[qi * 2u64 + 1u64]

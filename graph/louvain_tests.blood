@@ -1,4 +1,4 @@
-namespace graph
+namespace blood_algos.graph
 
 test "louvain_communities recovers planted 4-clique structure and validates negative/empty inputs" {
     // 4 cliques of 6 nodes (24 nodes total), dense intra-clique (weight 5.0) + sparse bridge edges (weight 0.2)

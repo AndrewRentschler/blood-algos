@@ -1,7 +1,7 @@
 // Kernel: delaunay_triangulate combines radix-sorted radial sweephull with adaptive Shewchuk + BigInt orient2d/in_circle2d predicates.
 // Reference: geo/delaunay.blood#orient2d_exact
 // Test: verify_suite/wave4_verify_tests.blood#verify.compare: Delaunay empty-circle, CCW, halfedge symmetry, collinear/UTM (200 trials)
-namespace geo
+namespace blood_algos.geo
 
 priv const SHEWCHUK_EPS: f64 = 1.1102230246251565e-16
 priv const CCW_ERR_A: f64 = (3.0 + 16.0 * SHEWCHUK_EPS) * SHEWCHUK_EPS
@@ -20,17 +20,17 @@ priv fn bigint_sign_f64(v: std.bigint.BigInt) -> f64 {
 }
 
 priv fn orient2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
-    let iax: std.bigint.BigInt = spatial.subnormal_units(ax)
-    let iay: std.bigint.BigInt = spatial.subnormal_units(ay)
-    let ibx: std.bigint.BigInt = spatial.subnormal_units(bx)
-    let iby: std.bigint.BigInt = spatial.subnormal_units(by)
-    let icx: std.bigint.BigInt = spatial.subnormal_units(cx)
-    let icy: std.bigint.BigInt = spatial.subnormal_units(cy)
+    let iax: std.bigint.BigInt = blood_algos.spatial.subnormal_units(ax)
+    let iay: std.bigint.BigInt = blood_algos.spatial.subnormal_units(ay)
+    let ibx: std.bigint.BigInt = blood_algos.spatial.subnormal_units(bx)
+    let iby: std.bigint.BigInt = blood_algos.spatial.subnormal_units(by)
+    let icx: std.bigint.BigInt = blood_algos.spatial.subnormal_units(cx)
+    let icy: std.bigint.BigInt = blood_algos.spatial.subnormal_units(cy)
     let det: std.bigint.BigInt = iax.sub(icx).mul(iby.sub(icy)).sub(iay.sub(icy).mul(ibx.sub(icx)))
     bigint_sign_f64(det)
 }
 
-/// Exact adaptive 2D orientation predicate (Shewchuk fast filter + exact `spatial.subnormal_units` BigInt fallback).
+/// Exact adaptive 2D orientation predicate (Shewchuk fast filter + exact `blood_algos.spatial.subnormal_units` BigInt fallback).
 /// Returns `> 0` if `(a, b, c)` is CCW (left turn), `< 0` if CW, `0` if strictly collinear, `NaN` if any coordinate is non-finite.
 pub fn orient2d(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
     orient2d_m(ax, ay, bx, by, cx, cy, 0u8)
@@ -58,14 +58,14 @@ priv fn orient2d_m(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, mut_mod
 }
 
 priv fn in_circle2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, px: f64, py: f64) -> f64 {
-    let ipx: std.bigint.BigInt = spatial.subnormal_units(px)
-    let ipy: std.bigint.BigInt = spatial.subnormal_units(py)
-    let dx: std.bigint.BigInt = spatial.subnormal_units(ax).sub(ipx)
-    let dy: std.bigint.BigInt = spatial.subnormal_units(ay).sub(ipy)
-    let ex: std.bigint.BigInt = spatial.subnormal_units(bx).sub(ipx)
-    let ey: std.bigint.BigInt = spatial.subnormal_units(by).sub(ipy)
-    let fx: std.bigint.BigInt = spatial.subnormal_units(cx).sub(ipx)
-    let fy: std.bigint.BigInt = spatial.subnormal_units(cy).sub(ipy)
+    let ipx: std.bigint.BigInt = blood_algos.spatial.subnormal_units(px)
+    let ipy: std.bigint.BigInt = blood_algos.spatial.subnormal_units(py)
+    let dx: std.bigint.BigInt = blood_algos.spatial.subnormal_units(ax).sub(ipx)
+    let dy: std.bigint.BigInt = blood_algos.spatial.subnormal_units(ay).sub(ipy)
+    let ex: std.bigint.BigInt = blood_algos.spatial.subnormal_units(bx).sub(ipx)
+    let ey: std.bigint.BigInt = blood_algos.spatial.subnormal_units(by).sub(ipy)
+    let fx: std.bigint.BigInt = blood_algos.spatial.subnormal_units(cx).sub(ipx)
+    let fy: std.bigint.BigInt = blood_algos.spatial.subnormal_units(cy).sub(ipy)
     let ap: std.bigint.BigInt = dx.mul(dx).add(dy.mul(dy))
     let bp: std.bigint.BigInt = ex.mul(ex).add(ey.mul(ey))
     let cp: std.bigint.BigInt = fx.mul(fx).add(fy.mul(fy))
@@ -75,7 +75,7 @@ priv fn in_circle2d_exact(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, 
     bigint_sign_f64(t1.sub(t2).add(t3))
 }
 
-/// Exact adaptive 2D inCircle predicate (Shewchuk fast filter + exact `spatial.subnormal_units` BigInt fallback).
+/// Exact adaptive 2D inCircle predicate (Shewchuk fast filter + exact `blood_algos.spatial.subnormal_units` BigInt fallback).
 /// Returns `> 0` if `(px, py)` lies strictly inside circumcircle of CCW `(a, b, c)`, `< 0` outside, `0` cocircular.
 pub fn in_circle2d(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, px: f64, py: f64) -> f64 {
     if !std.f64.is_finite(ax) || !std.f64.is_finite(ay) || !std.f64.is_finite(bx) || !std.f64.is_finite(by)
@@ -217,7 +217,7 @@ priv fn legalize(
 }
 
 /// High-speed flat 2D Delaunay triangulation (Delaunator sweephull + Lawson flip),
-/// reusing `core.radix_sort_f64_perm` and exact adaptive Shewchuk `orient2d` / `in_circle2d` (`spatial.subnormal_units`).
+/// reusing `blood_algos.core.radix_sort_f64_perm` and exact adaptive Shewchuk `orient2d` / `in_circle2d` (`blood_algos.spatial.subnormal_units`).
 /// Returns strictly CCW `triangles`, twin `halfedges` (`-1` on hull), and CCW `hull` vertex indices.
 @overflow(wrap)
 pub fn delaunay_triangulate(coords: [f64]) -> DelaunayResult {
@@ -372,13 +372,13 @@ pub fn delaunay_triangulate(coords: [f64]) -> DelaunayResult {
         let dy: f64 = scaled_diff(y, cy, scale_mode, half_span)
         dv[i] = dx * dx + dy * dy
     }
-    let order: Vec<i32> = core.radix_sort_f64_perm(dists.view_of(), n)
+    let order: Vec<i32> = blood_algos.core.radix_sort_f64_perm(dists.view_of(), n)
     let ov: [i32] = order.view_of()
 
     let max_tris: u64 = if 2u64 * n > 5u64 { 2u64 * n - 5u64 } else { 1u64 }
     let tri_cap: u64 = max_tris * 3u64
     let root_n: u64 = std.f64.sqrt(n.to_f64()).to_u64() + 1u64
-    let hash_size: u64 = core.next_pow2_u64(if root_n < 4u64 { 4u64 } else { root_n })
+    let hash_size: u64 = blood_algos.core.next_pow2_u64(if root_n < 4u64 { 4u64 } else { root_n })
     let hash_mask: u64 = hash_size - 1u64
     let hull_prev: Vec<u32> = Vec.filled<u32>(n, 0u32)
     let hull_next: Vec<u32> = Vec.filled<u32>(n, 0u32)

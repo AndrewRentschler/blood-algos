@@ -1,9 +1,10 @@
 Package {
-    name: "grids"
+    name: "blood_algos.grids"
+    version: "0.1.0"
     caps: []
     test_caps: [.Clock, .Env, .Stdio]
     deps: [
-        Dep { name: "core" }
+        Dep { name: "blood_algos.core" }
     ]
     test_deps: [
         Dep { name: "verify", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "137d56a18184f2d82bdb0ae2312ae0a447888459", path: "pkg/verify" } }

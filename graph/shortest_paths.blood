@@ -1,7 +1,7 @@
 // Kernel: shortest_paths combines an addressable 65-bucket RadixHeap64 Dijkstra with 256-bucket MSB Filter-Kruskal + early exit.
 // Reference: verify_suite/algo_verify_tests.blood#bellman_ford_dist
 // Test: verify_suite/algo_verify_tests.blood#verify.compare: Dijkstra (+parent), Tarjan SCC (+topo), Kruskal (signed weights vs Prim), UnionFind
-namespace graph
+namespace blood_algos.graph
 
 pub struct DijkstraResult {
     pub dist: Vec<f64>
@@ -249,7 +249,7 @@ pub fn dijkstra_csr(node_count: u64, offsets: [u32], targets: [u32], weights: [f
     DijkstraResult { dist, parent }
 }
 
-/// Exact Kruskal MST reusing `core.radix_sort_f64_perm` and `graph.UnionFind`.
+/// Exact Kruskal MST reusing `blood_algos.core.radix_sort_f64_perm` and `blood_algos.graph.UnionFind`.
 /// Accepts all finite edge weights (including zero and negative); skips self-loops, non-finite weights, and OOB endpoints.
 pub fn kruskal_mst(node_count: u64, sources: [u32], targets: [u32], weights: [f64]) -> KruskalResult fails { GraphError } {
     kruskal_mst_m(node_count, sources, targets, weights, 0u8)?
@@ -278,7 +278,7 @@ priv fn kruskal_mst_m(node_count: u64, sources: [u32], targets: [u32], weights: 
         let w: f64 = weights[e]
         let w_ok: bool = if mut_mode == 1u8 { w > 0.0 && std.f64.is_finite(w) } else { std.f64.is_finite(w) }
         if s != t && s < node_count && t < node_count && w_ok {
-            let h: u32 = core.f64_to_sortable_hi32(w)
+            let h: u32 = blood_algos.core.f64_to_sortable_hi32(w)
             if h < min_hi { min_hi = h }
             if h > max_hi { max_hi = h }
             hi_all.push(h)
@@ -298,7 +298,7 @@ priv fn kruskal_mst_m(node_count: u64, sources: [u32], targets: [u32], weights: 
             let orig_e: u64 = civ[i].to_u64()
             if orig_e < m { w_buf.push(weights[orig_e]) }
         }
-        let order: Vec<i32> = core.radix_sort_f64_perm(w_buf.view_of(), count)
+        let order: Vec<i32> = blood_algos.core.radix_sort_f64_perm(w_buf.view_of(), count)
         let ov: [i32] = order.view_of()
         if ov.len < count { fail GraphError {} }
         for i in 0u64..count {
@@ -386,7 +386,7 @@ priv fn kruskal_mst_m(node_count: u64, sources: [u32], targets: [u32], weights: 
             }
             continue
         }
-        let ord: Vec<i32> = core.radix_sort_f64_perm(fwv, fn_len)
+        let ord: Vec<i32> = blood_algos.core.radix_sort_f64_perm(fwv, fn_len)
         let ov: [i32] = ord.view_of()
         if ov.len < fn_len { fail GraphError {} }
         for i in 0u64..fn_len {

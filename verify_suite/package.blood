@@ -3,12 +3,12 @@ Package {
     caps: []
     test_caps: [.Clock, .Env, .Stdio]
     deps: [
-        Dep { name: "core" }
-        Dep { name: "grids" }
-        Dep { name: "spatial" }
-        Dep { name: "search" }
-        Dep { name: "graph" }
-        Dep { name: "geo" }
+        Dep { name: "blood_algos.core" }
+        Dep { name: "blood_algos.grids" }
+        Dep { name: "blood_algos.spatial" }
+        Dep { name: "blood_algos.search" }
+        Dep { name: "blood_algos.graph" }
+        Dep { name: "blood_algos.geo" }
     ]
     test_deps: [
         Dep { name: "verify", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "137d56a18184f2d82bdb0ae2312ae0a447888459", path: "pkg/verify" } }

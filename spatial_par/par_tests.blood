@@ -1,12 +1,12 @@
-namespace spatial_par
+namespace blood_algos.spatial_par
 
-test "spatial_par permutation matches spatial.FlatRTree bit-for-bit on uniform & line (N=50000) and times 1M" {
+test "spatial_par permutation matches blood_algos.spatial.FlatRTree bit-for-bit on uniform & line (N=50000) and times 1M" {
     provide { std.tasks.PoolTasks, std.sys.SystemStdio } {
-        for dist in [spatial.Distribution.Uniform, spatial.Distribution.Line] {
+        for dist in [blood_algos.spatial.Distribution.Uniform, blood_algos.spatial.Distribution.Line] {
             let n: u64 = 50_000u64
-            let boxes: Vec<f64> = spatial.make_boxes_f64(n, dist, spatial.DATA_SEED)
+            let boxes: Vec<f64> = blood_algos.spatial.make_boxes_f64(n, dist, blood_algos.spatial.DATA_SEED)
             let bv: [f64] = boxes.view_of()
-            let tree = spatial.FlatRTree.build_from_flat(bv, n, spatial.DEFAULT_NODE_SIZE)?
+            let tree = blood_algos.spatial.FlatRTree.build_from_flat(bv, n, blood_algos.spatial.DEFAULT_NODE_SIZE)?
             let min_x: f64 = std.f64.INFINITY; let min_y: f64 = std.f64.INFINITY
             let max_x: f64 = std.f64.NEG_INFINITY; let max_y: f64 = std.f64.NEG_INFINITY
             for i in 0u64..n {
@@ -23,7 +23,7 @@ test "spatial_par permutation matches spatial.FlatRTree bit-for-bit on uniform &
             for i in 0u64..n {
                 assert pv[i] == seq_idx[i]
             }
-            let par_tree = build_from_flat_par(bv, n, spatial.DEFAULT_NODE_SIZE)?
+            let par_tree = build_from_flat_par(bv, n, blood_algos.spatial.DEFAULT_NODE_SIZE)?
             let par_idx: [i32] = par_tree.indices_view()
             assert par_idx.len == seq_idx.len
             for i in 0u64..seq_idx.len { assert par_idx[i] == seq_idx[i] }
@@ -34,13 +34,13 @@ test "spatial_par permutation matches spatial.FlatRTree bit-for-bit on uniform &
         }
         // InvalidBox rejected in parallel Stage 1 (N >= 16384)
         let bad_n: u64 = 20_000u64
-        let bad_boxes: Vec<f64> = spatial.make_boxes_f64(bad_n, .Uniform, spatial.DATA_SEED)
+        let bad_boxes: Vec<f64> = blood_algos.spatial.make_boxes_f64(bad_n, .Uniform, blood_algos.spatial.DATA_SEED)
         bad_boxes[15_000u64 * 4u64] = 999.0
         bad_boxes[15_000u64 * 4u64 + 2u64] = -999.0
-        assert (try build_from_flat_par(bad_boxes.view_of(), bad_n, spatial.DEFAULT_NODE_SIZE)) is Result.Err(_)
+        assert (try build_from_flat_par(bad_boxes.view_of(), bad_n, blood_algos.spatial.DEFAULT_NODE_SIZE)) is Result.Err(_)
         // Quick timing probe at N=1M uniform
         let n1m: u64 = 1_000_000u64
-        let boxes1m: Vec<f64> = spatial.make_boxes_f64(n1m, .Uniform, spatial.DATA_SEED)
+        let boxes1m: Vec<f64> = blood_algos.spatial.make_boxes_f64(n1m, .Uniform, blood_algos.spatial.DATA_SEED)
         let bv1m: [f64] = boxes1m.view_of()
         let min_x: f64 = std.f64.INFINITY; let min_y: f64 = std.f64.INFINITY
         let max_x: f64 = std.f64.NEG_INFINITY; let max_y: f64 = std.f64.NEG_INFINITY
@@ -57,7 +57,7 @@ test "spatial_par permutation matches spatial.FlatRTree bit-for-bit on uniform &
         let dt_ms: f64 = (std.perf.now_ns() - t0).to_f64() / 1_000_000.0
         let h: u64 = 0xcbf29ce484222325u64
         let pv1m: [i32] = p1m.view_of()
-        for i in 0u64..n1m { h = core.fnv_mix(h, pv1m[i].to_u32().to_u64()) }
+        for i in 0u64..n1m { h = blood_algos.core.fnv_mix(h, pv1m[i].to_u32().to_u64()) }
         std.sys.Stdio.eprintln("spatial_par perm_1M_uniform_ms=$dt_ms checksum=$h")
         assert p1m.len() == n1m
     }

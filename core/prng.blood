@@ -1,4 +1,4 @@
-namespace core
+namespace blood_algos.core
 
 /// Deterministic `xoshiro128**` PRNG seeded via SplitMix32 (with Box-Muller Gaussian support).
 @derive(Copy)

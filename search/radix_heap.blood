@@ -1,4 +1,4 @@
-namespace search
+namespace blood_algos.search
 
 priv const BUCKET_COUNT: u64 = 33u64
 priv const EMPTY_NODE: i32 = -1i32

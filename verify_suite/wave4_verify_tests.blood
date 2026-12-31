@@ -26,7 +26,7 @@ priv fn gen_edt_case(mut t: std.Tape) -> EdtCase {
 
 priv fn edt_and_parabolic_ok(c: EdtCase) -> bool {
     let bv: [u8] = c.blocked.view_of()
-    let got: Vec<f64> = grids.euclidean_distance_transform_sq(bv, c.w, c.h)
+    let got: Vec<f64> = blood_algos.grids.euclidean_distance_transform_sq(bv, c.w, c.h)
     if got.len() != c.w * c.h { return false }
     for y in 0u64..c.h {
         for x in 0u64..c.w {
@@ -50,7 +50,7 @@ priv fn edt_and_parabolic_ok(c: EdtCase) -> bool {
         }
     }
     let cv: [f64] = c.cost.view_of()
-    let pe: Vec<f64> = grids.parabolic_envelope_2d(cv, c.w, c.h)
+    let pe: Vec<f64> = blood_algos.grids.parabolic_envelope_2d(cv, c.w, c.h)
     if pe.len() != c.w * c.h { return false }
     for y in 0u64..c.h {
         for x in 0u64..c.w {
@@ -115,8 +115,8 @@ priv fn gen_jps_case(mut t: std.Tape) -> JpsCase {
 
 priv fn goal_bounds_vs_astar_ok(c: JpsCase) -> bool {
     let bv: [u8] = c.blocked.view_of()
-    let b4: Vec<i16> = search.bake_grid4_swar(c.w, c.h, bv) catch { search.SearchError { .. } => return false }
-    let a = search.GridAStar.new(c.w, c.h)
+    let b4: Vec<i16> = blood_algos.search.bake_grid4_swar(c.w, c.h, bv) catch { blood_algos.search.SearchError { .. } => return false }
+    let a = blood_algos.search.GridAStar.new(c.w, c.h)
     let out_gb: Vec<i32> = Vec.filled<i32>(c.w * c.h, -1i32)
     let out_ref: Vec<i32> = Vec.filled<i32>(c.w * c.h, -1i32)
     let ogv: [i32] = out_gb.view_of_mut()
@@ -174,7 +174,7 @@ priv fn gen_small_grid_case(mut t: std.Tape) -> SmallGridCase {
 /// Independent 8-way unit-step BFS oracle proving `bake_grid8_swar` never prunes any optimal path for any (source, target) pair.
 priv fn grid8_swar_soundness_ok(c: SmallGridCase) -> bool {
     let bv: [u8] = c.blocked.view_of()
-    let b8: Vec<i16> = search.bake_grid8_swar(c.w, c.h, bv) catch { search.SearchError { .. } => return false }
+    let b8: Vec<i16> = blood_algos.search.bake_grid8_swar(c.w, c.h, bv) catch { blood_algos.search.SearchError { .. } => return false }
     let n: u64 = c.w * c.h
     if b8.len() != n * 32u64 { return false }
     let dxs: [i64; 8] = [1i64, 0i64, -1i64, 0i64, 1i64, -1i64, -1i64, 1i64]
@@ -284,7 +284,7 @@ priv fn in_hex_disc(q: i64, r: i64, rad: i64) -> bool {
 /// Independent 6-way hex BFS oracle proving `bake_hex6_swar` never prunes any optimal hex path.
 priv fn hex6_swar_soundness_ok(c: HexSwarCase) -> bool {
     let bv: [u8] = c.blocked.view_of()
-    let bh: Vec<i16> = search.bake_hex6_swar(c.rad, bv) catch { search.SearchError { .. } => return false }
+    let bh: Vec<i16> = blood_algos.search.bake_hex6_swar(c.rad, bv) catch { blood_algos.search.SearchError { .. } => return false }
     let span: u64 = (2i64 * c.rad + 1i64).to_u64()
     let n: u64 = span * span
     if bh.len() != n * 24u64 { return false }
@@ -390,7 +390,7 @@ priv fn gen_louvain_case(mut t: std.Tape) -> LouvainCase {
     LouvainCase { n, src, dst, wts }
 }
 
-/// Independent exact Newman-Girvan modularity directly from raw edge list (zero calls to `graph.compute_modularity`).
+/// Independent exact Newman-Girvan modularity directly from raw edge list (zero calls to `blood_algos.graph.compute_modularity`).
 priv fn ref_modularity_from_edges(n: u64, src: [u32], dst: [u32], wts: [f64], comm: [i32], resolution: f64) -> f64 {
     let tot_deg: Vec<f64> = Vec.filled<f64>(n, 0.0)
     let in_w: Vec<f64> = Vec.filled<f64>(n, 0.0)
@@ -427,11 +427,11 @@ priv fn ref_modularity_from_edges(n: u64, src: [u32], dst: [u32], wts: [f64], co
 }
 
 priv fn louvain_invariants_ok(c: LouvainCase) -> bool {
-    let g = graph.build_undirected_csr(c.n, c.src.view_of(), c.dst.view_of(), c.wts.view_of()) catch { graph.GraphError { .. } => return false }
+    let g = blood_algos.graph.build_undirected_csr(c.n, c.src.view_of(), c.dst.view_of(), c.wts.view_of()) catch { blood_algos.graph.GraphError { .. } => return false }
     let init_comm: Vec<i32> = Vec.with_capacity<i32>(c.n)
     for i in 0u64..c.n { init_comm.push(i.to_i32()) }
     let q0_ref: f64 = ref_modularity_from_edges(c.n, c.src.view_of(), c.dst.view_of(), c.wts.view_of(), init_comm.view_of(), 1.0)
-    let res = graph.louvain_communities(g, 1.0, 16u64, 1e-6)
+    let res = blood_algos.graph.louvain_communities(g, 1.0, 16u64, 1e-6)
     if res.communities.len() != c.n || res.count == 0u64 || res.count > c.n { return false }
     let seen: Vec<u8> = Vec.filled<u8>(res.count, 0u8)
     for i in 0u64..c.n {
@@ -488,8 +488,8 @@ priv fn gen_delaunay_case(mut t: std.Tape) -> DelaunayCase {
 
 priv fn delaunay_empty_circle_ok(c: DelaunayCase) -> bool {
     let cv: [f64] = c.coords.view_of()
-    let res = geo.delaunay_triangulate(cv)
-    geo.verify_delaunay_mesh(cv, res)
+    let res = blood_algos.geo.delaunay_triangulate(cv)
+    blood_algos.geo.verify_delaunay_mesh(cv, res)
 }
 
 test "verify.compare: Delaunay empty-circle, CCW, halfedge symmetry, collinear/UTM (200 trials)" {

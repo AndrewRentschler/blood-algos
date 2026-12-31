@@ -1,5 +1,6 @@
 Package {
-    name: "ffi_spike"
+    name: "blood_algos.ffi"
+    version: "0.1.0"
     caps: []
     ffi: Ffi {
         symbols: [
@@ -16,8 +17,8 @@ Package {
         ]
     }
     deps: [
-        Dep { name: "core" }
-        Dep { name: "spatial" }
-        Dep { name: "search" }
+        Dep { name: "blood_algos.core" }
+        Dep { name: "blood_algos.spatial" }
+        Dep { name: "blood_algos.search" }
     ]
 }

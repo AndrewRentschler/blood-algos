@@ -1,4 +1,4 @@
-namespace spatial
+namespace blood_algos.spatial
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn zero_alloc_search_check(mut tree: FlatRTree, q: [f64], mut out: [i32]) -> u64 {

@@ -1,29 +1,29 @@
 namespace bench_rtree_par
 
-priv fn parse_dist(s: str) -> spatial.Distribution {
+priv fn parse_dist(s: str) -> blood_algos.spatial.Distribution {
     if s == "line" { return .Line }
     if s == "clustered" { return .Clustered }
     if s == "grid" { return .Grid }
     .Uniform
 }
 
-priv fn bench_dist(dist: spatial.Distribution, dist_s: str, n: u64, reps: u64)
+priv fn bench_dist(dist: blood_algos.spatial.Distribution, dist_s: str, n: u64, reps: u64)
     needs { std.tasks.Tasks, std.sys.Stdio }
-    fails { std.sys.IoError, spatial.InvalidBox }
+    fails { std.sys.IoError, blood_algos.spatial.InvalidBox }
 {
-    let boxes: Vec<f64> = spatial.make_boxes_f64(n, dist, spatial.DATA_SEED)
+    let boxes: Vec<f64> = blood_algos.spatial.make_boxes_f64(n, dist, blood_algos.spatial.DATA_SEED)
     let bv: [f64] = boxes.view_of()
-    let w = spatial_par.build_from_flat_par(bv, n, spatial.DEFAULT_NODE_SIZE)?
-    let chk: u64 = core.fnv_mix(0xcbf29ce484222325u64, n)
+    let w = blood_algos.spatial_par.build_from_flat_par(bv, n, blood_algos.spatial.DEFAULT_NODE_SIZE)?
+    let chk: u64 = blood_algos.core.fnv_mix(0xcbf29ce484222325u64, n)
     let idx_v: [i32] = w.indices_view()
-    for i in 0u64..n { chk = core.fnv_mix(chk, idx_v[i].to_u32().to_u64()) }
+    for i in 0u64..n { chk = blood_algos.core.fnv_mix(chk, idx_v[i].to_u32().to_u64()) }
     let samples: Vec<u64> = Vec.with_capacity<u64>(reps)
     let sink: u64 = 0u64
     for _ in 0u64..reps {
         let t0: u64 = std.perf.now_ns()
-        let t = spatial_par.build_from_flat_par(bv, n, spatial.DEFAULT_NODE_SIZE)?
+        let t = blood_algos.spatial_par.build_from_flat_par(bv, n, blood_algos.spatial.DEFAULT_NODE_SIZE)?
         samples.push(std.perf.now_ns() - t0)
-        sink = core.fnv_mix(sink, t.indices_view()[n / 2u64].to_u32().to_u64())
+        sink = blood_algos.core.fnv_mix(sink, t.indices_view()[n / 2u64].to_u32().to_u64())
     }
     samples.sort()
     let p50: u64 = samples[reps / 2u64]
@@ -53,7 +53,7 @@ pub fn main() -> u8 {
             std.sys.IoError { .. } => 1u8
             std.Malformed { .. } => 2u8
             std.Overflow { .. } => 3u8
-            spatial.InvalidBox { .. } => 4u8
+            blood_algos.spatial.InvalidBox { .. } => 4u8
         }
     }
 }

@@ -1,7 +1,7 @@
 // Kernel: LSD 8-bit/11-bit/f64-sortable radix permutations skip constant passes and co-permute key/index pairs.
-// Reference: graph/graph_tests.blood#core.radix_sort_f64_perm handles negative floats, -0.0, ties, and N=200
+// Reference: graph/graph_tests.blood#blood_algos.core.radix_sort_f64_perm handles negative floats, -0.0, ties, and N=200
 // Test: verify_suite/algo_verify_tests.blood#verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f64_perm
-namespace core
+namespace blood_algos.core
 
 /// Single-histogram O(n) LSD radix sort returning the sorted permutation of indices `0..count`.
 /// Uses 11/11/10-bit passes for `u32`, 8/8-bit passes for `u16`, and order-preserving IEEE-754 bit flips for `f64`.

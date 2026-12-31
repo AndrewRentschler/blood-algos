@@ -41,7 +41,7 @@ This document defines the exact ground rules—deterministic inputs, numeric edg
 Rather than hiding subtle asymmetries in footnotes, we list every known difference upfront:
 
 - **`@overflow(wrap)` vs. Rust overflow checks:** Blood checks integer overflow by default, but our hot inner loops explicitly annotate `@overflow(wrap)` on validated index and bit arithmetic. That is why **unchecked `rustc -O -C panic=abort`** is our primary Rust peer, while `rust-chk` is shown secondarily for reference. All 52 tests still pass under `--ubsan`, `--asan`, `--guard`, `BLOOD_RT_SCRUB=1`, and `--tsan` on `spatial_par`.
-- **Extra runtime validation inside Blood graph calls:** `graph.DijkstraRunner.run_into` and `graph.tarjan_scc_csr` validate CSR offset monotonicity (and per-edge finiteness, non-negative weights, and path-sum overflow in Dijkstra) *inside* the timed library call. The C and Rust benchmark harnesses trust benchmark inputs and skip those guards.
+- **Extra runtime validation inside Blood graph calls:** `blood_algos.graph.DijkstraRunner.run_into` and `blood_algos.graph.tarjan_scc_csr` validate CSR offset monotonicity (and per-edge finiteness, non-negative weights, and path-sum overflow in Dijkstra) *inside* the timed library call. The C and Rust benchmark harnesses trust benchmark inputs and skip those guards.
 - **Buffer allocation & cleanup timing:** For allocating algorithms (`kruskal`, `tarjan-scc`, `louvain`, `delaunay`), internal scratch buffers are allocated and freed *inside* the timed call across all three languages, while returned output buffers are freed/dropped after stopping the timer.
 - **Delaunay exact-predicate fallback:** On rare near-degenerate triangles where fast floating-point filters are inconclusive, Blood falls back to `std.bigint.BigInt`, whereas the C and Rust peers use Shewchuk floating-point expansion arithmetic.
 - **Parallel R-Tree peer:** `bench/run_par_paired.ts` benchmarks multi-threaded Blood (`spatial_par`, `std.tasks`, verified under `--tsan`) against single-threaded Blood and single-threaded C (`no OpenMP/pthreads C peer built`). It measures self-scaling (`2.43×–3.40×`), not a multi-threaded C/Rust comparison.
@@ -63,7 +63,7 @@ All four languages run the exact same deterministic PRNG (`xoshiro128**` seeded 
 ## 5. Safety & Extreme-Precision Contracts
 
 1. **Zero `std.Unsafe` & strict capabilities.**
-   All 7 pure algorithm and verification packages (`core`, `grids`, `spatial`, `search`, `graph`, `geo`, `verify_suite`) and the C ABI bridge (`ffi_spike`) declare `caps: []` with zero `std.Unsafe`. Multi-threaded work-stealing is isolated in `spatial_par` (`caps: [.Scheduler]`, still zero `std.Unsafe`).
+   All 7 pure algorithm and verification packages (`blood_algos.{core,grids,spatial,search,graph,geo}`, `verify_suite`) and the C ABI bridge (`blood_algos.ffi`) declare `caps: []` with zero `std.Unsafe`. Multi-threaded work-stealing is isolated in `blood_algos.spatial_par` (`caps: [.Scheduler]`, still zero `std.Unsafe`).
 
 2. **Per-component IEEE-754 finiteness.**
    Coordinates `(minX, minY, maxX, maxY)` and query points `(x, y)` are checked individually via `std.f64.is_finite()`, never summed beforehand. Extreme ranges like `(-1e308, 0, 1e308, 1e308)` build and query without overflow, and reversed boxes (`x0 > x1 || y0 > y1`) fail cleanly with `InvalidBox`.

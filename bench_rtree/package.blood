@@ -3,7 +3,7 @@ Package {
     entry: "bench_rtree.main"
     caps: [.Env, .Stdio, .Clock]
     deps: [
-        Dep { name: "core" }
-        Dep { name: "spatial" }
+        Dep { name: "blood_algos.core" }
+        Dep { name: "blood_algos.spatial" }
     ]
 }

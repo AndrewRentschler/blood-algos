@@ -1,5 +1,6 @@
 Package {
-    name: "core"
+    name: "blood_algos.core"
+    version: "0.1.0"
     caps: []
     test_caps: [.Clock, .Env, .Stdio]
     test_deps: [

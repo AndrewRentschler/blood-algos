@@ -38,25 +38,25 @@ priv fn gen_knn_case(mut t: std.Tape) -> KnnCase {
 priv fn rtree_knn_and_into_ok(c: KnnCase) -> bool {
     let bv: [f64] = c.boxes.view_of()
     let n: u64 = bv.len / 4u64
-    let tree = spatial.FlatRTree.build_from_flat(bv, n, c.node_size) catch { spatial.InvalidBox { .. } => return false }
-    let exp: Vec<i32> = spatial.brute_knn_f64(bv, c.qx, c.qy, c.k, c.max_dist)
+    let tree = blood_algos.spatial.FlatRTree.build_from_flat(bv, n, c.node_size) catch { blood_algos.spatial.InvalidBox { .. } => return false }
+    let exp: Vec<i32> = blood_algos.spatial.brute_knn_f64(bv, c.qx, c.qy, c.k, c.max_dist)
     let got: Vec<i32> = tree.neighbors(c.qx, c.qy, c.k, c.max_dist)
-    if !spatial.verify_knn_result(bv, c.qx, c.qy, c.max_dist, c.k, got.view_of(), exp.view_of()) { return false }
+    if !blood_algos.spatial.verify_knn_result(bv, c.qx, c.qy, c.max_dist, c.k, got.view_of(), exp.view_of()) { return false }
     let out_buf: Vec<i32> = Vec.filled<i32>(c.k, -1i32)
     let written: u64 = tree.neighbors_into(c.qx, c.qy, c.max_dist, mut out_buf.view_of_mut())
     out_buf.truncate(written)
-    spatial.verify_knn_result(bv, c.qx, c.qy, c.max_dist, c.k, out_buf.view_of(), exp.view_of())
+    blood_algos.spatial.verify_knn_result(bv, c.qx, c.qy, c.max_dist, c.k, out_buf.view_of(), exp.view_of())
 }
 
 priv fn rtree_search_collides_ok(c: KnnCase) -> bool {
     let bv: [f64] = c.boxes.view_of()
     let n: u64 = bv.len / 4u64
-    let tree = spatial.FlatRTree.build_from_flat(bv, n, c.node_size) catch { spatial.InvalidBox { .. } => return false }
+    let tree = blood_algos.spatial.FlatRTree.build_from_flat(bv, n, c.node_size) catch { blood_algos.spatial.InvalidBox { .. } => return false }
     let qx0: f64 = c.qx - 25.0
     let qy0: f64 = c.qy - 25.0
     let qx1: f64 = c.qx + 25.0
     let qy1: f64 = c.qy + 25.0
-    let exp: Vec<i32> = spatial.brute_search_f64(bv, qx0, qy0, qx1, qy1)
+    let exp: Vec<i32> = blood_algos.spatial.brute_search_f64(bv, qx0, qy0, qx1, qy1)
     let got: Vec<i32> = tree.search(qx0, qy0, qx1, qy1)
     let out_buf: Vec<i32> = Vec.filled<i32>(n, -1i32)
     let cnt: u64 = tree.search_into(qx0, qy0, qx1, qy1, mut out_buf.view_of_mut())

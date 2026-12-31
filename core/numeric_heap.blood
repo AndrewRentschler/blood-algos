@@ -1,7 +1,7 @@
 // Kernel: NumericMinHeap uses a 4-ary branchless SoA layout with push_finite and single-pass replace_top.
 // Reference: spatial/oracle.blood#brute_knn_f64
 // Test: search/search_tests.blood#GridAStar RadixHeap and 4-ary NumericMinHeap agree on mazes and stay zero-alloc
-namespace core
+namespace blood_algos.core
 
 /// Zero-allocation reusable 4-ary min-heap backed by flat `Vec<f64>` priorities and `Vec<i32>` keys.
 /// Branchless 4-way child selection with `push_finite` and single-pass `replace_top`.

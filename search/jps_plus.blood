@@ -1,7 +1,7 @@
 // Kernel: JpsPlusPathfinder bakes 8-way straight/diagonal jump tables and searches with fixed-point 2378/3363 RadixHeap keys.
 // Reference: search/jps_plus_tests.blood#dijkstra_8way_nocc
 // Test: search/jps_plus_tests.blood#verify.compare JpsPlusPathfinder vs 8-way no-corner-cutting Dijkstra (200 trials)
-namespace search
+namespace blood_algos.search
 
 /// Exact MovingAI no-corner-cutting octile cost constants (`3363 / 2378 ≈ sqrt(2)`).
 pub const JPS_CARDINAL_COST: u32 = 2378u32
@@ -228,7 +228,7 @@ priv fn bake_jps_plus_table_m(width: u64, height: u64, blocked: [u8], mut_mode: 
 }
 
 /// Reusable zero-alloc JPS+ static 8-way grid pathfinder backed by precomputed `Int16` jump table
-/// and `search.RadixHeap` (exact MovingAI no-corner-cutting optimal paths).
+/// and `blood_algos.search.RadixHeap` (exact MovingAI no-corner-cutting optimal paths).
 pub struct JpsPlusPathfinder {
     pub width: u64
     pub height: u64

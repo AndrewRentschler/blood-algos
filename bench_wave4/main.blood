@@ -15,7 +15,7 @@ priv fn emit(mode: str, mut samples: Vec<u64>, chk: u64, allocs: u64, copies: u6
     std.sys.Stdio.write_out("{\"lang\":\"blood\",\"mode\":\"$mode\",\"median_ns\":$p50,\"p95_ns\":$p95,\"p99_ns\":$p99,\"allocs\":$allocs,\"copies\":$copies,\"checksum\":$chk,\"sink\":$sink}\n")?
 }
 
-priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, search.SearchError, graph.GraphError } {
+priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, blood_algos.search.SearchError, blood_algos.graph.GraphError } {
     let args: Vec<str> = std.os.args()
     let mode: str = "grid-edt"
     let reps: u64 = 1u64
@@ -30,20 +30,20 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, 
 
     if mode == "grid-edt" {
         let w: u64 = 256u64; let h: u64 = 256u64; let n: u64 = w * h
-        let rng = core.Prng.new(SEED)
+        let rng = blood_algos.core.Prng.new(SEED)
         let blk: Vec<u8> = Vec.filled<u8>(n, 0u8)
         for idx in 0u64..n { if rng.next_int(7u32) == 0u32 { blk[idx] = 1u8 } }
         let bv: [u8] = blk.view_of()
-        let warm: Vec<f64> = grids.euclidean_distance_transform_sq(bv, w, h)
-        let chk: u64 = core.fnv_mix(FNV0, warm.len())
-        for idx in 0u64..warm.len() { chk = core.fnv_mix(chk, std.f64.to_bits(warm[idx])) }
+        let warm: Vec<f64> = blood_algos.grids.euclidean_distance_transform_sq(bv, w, h)
+        let chk: u64 = blood_algos.core.fnv_mix(FNV0, warm.len())
+        for idx in 0u64..warm.len() { chk = blood_algos.core.fnv_mix(chk, std.f64.to_bits(warm[idx])) }
         let ab: u64 = std.perf.heap_allocs(); let cb: u64 = std.perf.buffer_copies()
         let sink: u64 = 0u64
         for _ in 0u64..reps {
             let t0: u64 = std.perf.now_ns()
-            let out: Vec<f64> = grids.euclidean_distance_transform_sq(bv, w, h)
+            let out: Vec<f64> = blood_algos.grids.euclidean_distance_transform_sq(bv, w, h)
             samples.push(std.perf.now_ns() - t0)
-            sink = core.fnv_mix(sink, std.f64.to_bits(out[n / 2u64]))
+            sink = blood_algos.core.fnv_mix(sink, std.f64.to_bits(out[n / 2u64]))
         }
         emit(mode, mut samples, chk, std.perf.heap_allocs() - ab, std.perf.buffer_copies() - cb, sink)?
         return
@@ -57,12 +57,12 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, 
             for y in 16u64..h { blk[y * w + 128u64] = 1u8 }
             for y in 0u64..(h - 16u64) { blk[y * w + 192u64] = 1u8 }
         }
-        let pf = search.JpsPlusPathfinder.new(w, h, blk.view_of())?
+        let pf = blood_algos.search.JpsPlusPathfinder.new(w, h, blk.view_of())?
         let out_xy: Vec<i32> = Vec.filled<i32>(n * 2u64, -1i32)
         let ov: [i32] = out_xy.view_of_mut()
         let cnt: i64 = pf.find_jump_points_into(0i64, 0i64, 255i64, 255i64, mut ov)
-        let chk: u64 = core.fnv_mix(core.fnv_mix(FNV0, cnt.to_u64()), pf.last_fixed_cost().to_u64())
-        for idx in 0u64..(cnt.to_u64() * 2u64) { chk = core.fnv_mix(chk, ov[idx].to_u32().to_u64()) }
+        let chk: u64 = blood_algos.core.fnv_mix(blood_algos.core.fnv_mix(FNV0, cnt.to_u64()), pf.last_fixed_cost().to_u64())
+        for idx in 0u64..(cnt.to_u64() * 2u64) { chk = blood_algos.core.fnv_mix(chk, ov[idx].to_u32().to_u64()) }
         let ab: u64 = std.perf.heap_allocs(); let cb: u64 = std.perf.buffer_copies()
         let sink: u64 = 0u64
         // Batch 1000 identical queries per timed sample to eliminate Apple Silicon 24 MHz (41.6ns) timer quantization
@@ -73,7 +73,7 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, 
                 acc += pf.find_jump_points_into(0i64, 0i64, 255i64, 255i64, mut ov)
             }
             samples.push(std.perf.now_ns() - t0)
-            sink = core.fnv_mix(sink, acc.to_u64())
+            sink = blood_algos.core.fnv_mix(sink, acc.to_u64())
         }
         emit(mode, mut samples, chk, std.perf.heap_allocs() - ab, std.perf.buffer_copies() - cb, sink)?
         return
@@ -86,16 +86,16 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, 
         for y in 10u64..64u64 { blk[y * w + 32u64] = 1u8 }
         for y in 0u64..54u64 { blk[y * w + 48u64] = 1u8 }
         let bv: [u8] = blk.view_of()
-        let warm: Vec<i16> = search.bake_grid4_swar(w, h, bv)?
-        let chk: u64 = core.fnv_mix(FNV0, warm.len())
-        for idx in 0u64..warm.len() { chk = core.fnv_mix(chk, warm[idx].to_u16().to_u64()) }
+        let warm: Vec<i16> = blood_algos.search.bake_grid4_swar(w, h, bv)?
+        let chk: u64 = blood_algos.core.fnv_mix(FNV0, warm.len())
+        for idx in 0u64..warm.len() { chk = blood_algos.core.fnv_mix(chk, warm[idx].to_u16().to_u64()) }
         let ab: u64 = std.perf.heap_allocs(); let cb: u64 = std.perf.buffer_copies()
         let sink: u64 = 0u64
         for _ in 0u64..reps {
             let t0: u64 = std.perf.now_ns()
-            let b: Vec<i16> = search.bake_grid4_swar(w, h, bv)?
+            let b: Vec<i16> = blood_algos.search.bake_grid4_swar(w, h, bv)?
             samples.push(std.perf.now_ns() - t0)
-            sink = core.fnv_mix(sink, b[0u64].to_u16().to_u64() ^ b.len())
+            sink = blood_algos.core.fnv_mix(sink, b[0u64].to_u16().to_u64() ^ b.len())
         }
         emit(mode, mut samples, chk, std.perf.heap_allocs() - ab, std.perf.buffer_copies() - cb, sink)?
         return
@@ -104,7 +104,7 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, 
     if mode == "louvain" {
         // 2,000-node 20-clique SBM (100 nodes/clique, dense intra + sparse inter)
         let n: u64 = 2000u64
-        let rng = core.Prng.new(SEED)
+        let rng = blood_algos.core.Prng.new(SEED)
         let src: Vec<u32> = Vec.with_capacity<u32>(30_000u64)
         let dst: Vec<u32> = Vec.with_capacity<u32>(30_000u64)
         let wts: Vec<f64> = Vec.with_capacity<f64>(30_000u64)
@@ -126,18 +126,18 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, 
             let v: u32 = rng.next_int(n.to_u32())
             if u != v { src.push(u); dst.push(v); wts.push(0.25) }
         }
-        let g = graph.build_undirected_csr(n, src.view_of(), dst.view_of(), wts.view_of())?
-        let warm = graph.louvain_communities(g, 1.0, 16u64, 1e-6)
+        let g = blood_algos.graph.build_undirected_csr(n, src.view_of(), dst.view_of(), wts.view_of())?
+        let warm = blood_algos.graph.louvain_communities(g, 1.0, 16u64, 1e-6)
         let q_milli: u64 = (warm.modularity * 10000.0 + 0.5).to_u64()
-        let chk: u64 = core.fnv_mix(core.fnv_mix(FNV0, warm.count), q_milli)
-        for idx in 0u64..warm.communities.len() { chk = core.fnv_mix(chk, warm.communities[idx].to_u32().to_u64()) }
+        let chk: u64 = blood_algos.core.fnv_mix(blood_algos.core.fnv_mix(FNV0, warm.count), q_milli)
+        for idx in 0u64..warm.communities.len() { chk = blood_algos.core.fnv_mix(chk, warm.communities[idx].to_u32().to_u64()) }
         let ab: u64 = std.perf.heap_allocs(); let cb: u64 = std.perf.buffer_copies()
         let sink: u64 = 0u64
         for _ in 0u64..reps {
             let t0: u64 = std.perf.now_ns()
-            let r = graph.louvain_communities(g, 1.0, 16u64, 1e-6)
+            let r = blood_algos.graph.louvain_communities(g, 1.0, 16u64, 1e-6)
             samples.push(std.perf.now_ns() - t0)
-            sink = core.fnv_mix(sink, r.count ^ r.communities[n / 2u64].to_u32().to_u64())
+            sink = blood_algos.core.fnv_mix(sink, r.count ^ r.communities[n / 2u64].to_u32().to_u64())
         }
         emit(mode, mut samples, chk, std.perf.heap_allocs() - ab, std.perf.buffer_copies() - cb, sink)?
         return
@@ -145,21 +145,21 @@ priv fn run_cli() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, 
 
     // delaunay (50,000 uniform 2D points)
     let n: u64 = 50_000u64
-    let rng = core.Prng.new(SEED)
+    let rng = blood_algos.core.Prng.new(SEED)
     let coords: Vec<f64> = Vec.with_capacity<f64>(n * 2u64)
     for _ in 0u64..(n * 2u64) { coords.push(rng.next_float() * 10000.0) }
     let cv: [f64] = coords.view_of()
-    let warm = geo.delaunay_triangulate(cv)
-    let chk: u64 = core.fnv_mix(core.fnv_mix(FNV0, warm.triangles.len()), warm.hull.len())
-    for idx in 0u64..warm.triangles.len() { chk = core.fnv_mix(chk, warm.triangles[idx].to_u64()) }
-    for idx in 0u64..warm.hull.len() { chk = core.fnv_mix(chk, warm.hull[idx].to_u64()) }
+    let warm = blood_algos.geo.delaunay_triangulate(cv)
+    let chk: u64 = blood_algos.core.fnv_mix(blood_algos.core.fnv_mix(FNV0, warm.triangles.len()), warm.hull.len())
+    for idx in 0u64..warm.triangles.len() { chk = blood_algos.core.fnv_mix(chk, warm.triangles[idx].to_u64()) }
+    for idx in 0u64..warm.hull.len() { chk = blood_algos.core.fnv_mix(chk, warm.hull[idx].to_u64()) }
     let ab: u64 = std.perf.heap_allocs(); let cb: u64 = std.perf.buffer_copies()
     let sink: u64 = 0u64
     for _ in 0u64..reps {
         let t0: u64 = std.perf.now_ns()
-        let r = geo.delaunay_triangulate(cv)
+        let r = blood_algos.geo.delaunay_triangulate(cv)
         samples.push(std.perf.now_ns() - t0)
-        sink = core.fnv_mix(sink, r.triangles.len() ^ r.hull.len())
+        sink = blood_algos.core.fnv_mix(sink, r.triangles.len() ^ r.hull.len())
     }
     emit("delaunay", mut samples, chk, std.perf.heap_allocs() - ab, std.perf.buffer_copies() - cb, sink)?
 }
@@ -173,8 +173,8 @@ pub fn main() -> u8 {
             std.sys.IoError { .. } => 1u8
             std.Malformed { .. } => 2u8
             std.Overflow { .. } => 3u8
-            search.SearchError { .. } => 4u8
-            graph.GraphError { .. } => 5u8
+            blood_algos.search.SearchError { .. } => 4u8
+            blood_algos.graph.GraphError { .. } => 5u8
         }
     }
 }

@@ -29,7 +29,7 @@ blood build bench_rtree --release --lto thin -o bench/out/bench_rtree
 blood build bench_rtree_par --release --lto thin -o bench/out/bench_rtree_par
 blood build bench_algos --release --lto thin -o bench/out/bench_algos
 blood build bench_wave4 --release --lto thin -o bench/out/bench_wave4
-blood build ffi_spike --release --lto thin --emit cdylib \
+blood build blood_algos.ffi --release --lto thin --emit cdylib \
   --emit-header=ffi_spike/blood_algos_ffi.h \
   -o "ffi_spike/libblood_algos_ffi.${LIB_EXT}"
 

@@ -3,8 +3,8 @@ Package {
     entry: "bench_rtree_par.main"
     caps: [.Scheduler, .Env, .Stdio, .Clock]
     deps: [
-        Dep { name: "core" }
-        Dep { name: "spatial" }
-        Dep { name: "spatial_par", caps: [.Scheduler] }
+        Dep { name: "blood_algos.core" }
+        Dep { name: "blood_algos.spatial" }
+        Dep { name: "blood_algos.spatial_par", caps: [.Scheduler] }
     ]
 }

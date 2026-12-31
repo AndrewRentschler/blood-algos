@@ -1,4 +1,4 @@
-namespace spatial
+namespace blood_algos.spatial
 
 /// Deterministic spatial corpus generators (uniform, clustered, grid, line).
 pub const DATA_SEED: u32 = 0x71c9_208du32
@@ -14,7 +14,7 @@ pub enum Distribution {
 }
 
 pub fn make_boxes_f64(n: u64, dist: Distribution, seed: u32) -> Vec<f64> {
-    let rng = core.Prng.new(seed)
+    let rng = blood_algos.core.Prng.new(seed)
     let boxes: Vec<f64> = Vec.with_capacity<f64>(n * 4u64)
     let side_u64: u64 = if n == 0u64 { 0u64 } else { std.f64.ceil(std.f64.sqrt(n.to_f64())).to_u64() }
     let side_f: f64 = side_u64.to_f64()
@@ -55,7 +55,7 @@ pub fn make_boxes_f64(n: u64, dist: Distribution, seed: u32) -> Vec<f64> {
 }
 
 pub fn make_queries_f64(boxes: [f64], count: u64, seed: u32) -> Vec<f64> {
-    let rng = core.Prng.new(seed)
+    let rng = blood_algos.core.Prng.new(seed)
     let n: u64 = boxes.len / 4u64
     let pts: Vec<f64> = Vec.with_capacity<f64>(count * 2u64)
     for i in 0u64..count {

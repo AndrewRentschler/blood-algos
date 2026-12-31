@@ -1,4 +1,4 @@
-namespace geo
+namespace blood_algos.geo
 
 test "orient2d, in_circle2d, and delaunay_triangulate handle cocircular, collinear, and UTM 1e7 points" {
     // Exact cocircular square -> in_circle2d == 0.0

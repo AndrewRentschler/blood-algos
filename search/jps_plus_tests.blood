@@ -1,4 +1,4 @@
-namespace search
+namespace blood_algos.search
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn zero_alloc_jps_check(mut pf: JpsPlusPathfinder, mut out_xy: [i32]) -> i64 {

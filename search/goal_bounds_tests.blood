@@ -1,4 +1,4 @@
-namespace search
+namespace blood_algos.search
 
 test "SWAR Goal Bounding preserves exact optimal 4-way, 8-way, and 6-way hex bounds" {
     let w: u64 = 15u64

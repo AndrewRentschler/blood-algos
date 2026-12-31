@@ -59,7 +59,7 @@ priv fn bellman_ford_dist(g: GraphCase, source: u64) -> Vec<f64> {
 }
 
 priv fn dijkstra_dist_and_parent_ok(g: GraphCase) -> bool {
-    let res = graph.dijkstra_csr(g.n, g.offsets.view_of(), g.targets.view_of(), g.weights.view_of(), 0u64, -1i64) catch { graph.GraphError { .. } => return false }
+    let res = blood_algos.graph.dijkstra_csr(g.n, g.offsets.view_of(), g.targets.view_of(), g.weights.view_of(), 0u64, -1i64) catch { blood_algos.graph.GraphError { .. } => return false }
     let d_ref = bellman_ford_dist(g, 0u64)
     if res.dist != d_ref { return false }
     // Verify parent reconstruction chain and exact edge relaxation on every reachable node
@@ -144,7 +144,7 @@ priv fn scc_matches_reachability(g: GraphCase) -> bool {
             }
         }
     }
-    let res = graph.tarjan_scc_csr(n, g.offsets.view_of(), g.targets.view_of()) catch { graph.GraphError { .. } => return false }
+    let res = blood_algos.graph.tarjan_scc_csr(n, g.offsets.view_of(), g.targets.view_of()) catch { blood_algos.graph.GraphError { .. } => return false }
     let co: [i32] = res.component_of.view_of()
     for i in 0u64..n {
         for j in 0u64..n {
@@ -154,7 +154,7 @@ priv fn scc_matches_reachability(g: GraphCase) -> bool {
         }
     }
     // Check topological_sort_csr agrees on acyclicity and edge ordering
-    let topo = graph.topological_sort_csr(n, g.offsets.view_of(), g.targets.view_of()) catch { graph.GraphError { .. } => return false }
+    let topo = blood_algos.graph.topological_sort_csr(n, g.offsets.view_of(), g.targets.view_of()) catch { blood_algos.graph.GraphError { .. } => return false }
     let has_cycle: bool = false
     for i in 0u64..n {
         let s: u64 = g.offsets[i].to_u64()
@@ -185,7 +185,7 @@ priv fn union_find_ok(g: GraphCase) -> bool {
     let n: u64 = g.n
     let mat: Vec<u8> = Vec.filled<u8>(n * n, 0u8)
     for i in 0u64..n { mat[i * n + i] = 1u8 }
-    let uf = graph.UnionFind.new(n)
+    let uf = blood_algos.graph.UnionFind.new(n)
     for e in 0u64..g.src_edges.len() {
         let a: u64 = g.src_edges[e].to_u64()
         let b: u64 = g.targets[e].to_u64()
@@ -236,7 +236,7 @@ test "verify.compare: Dijkstra (+parent), Tarjan SCC (+topo), Kruskal (signed we
         verify.TrialOptions { seed: 0x600d_0003u64, trials: 200u64, name: "kruskal_vs_prim_signed" },
         gen_graph_case,
         |g| {
-            let k = graph.kruskal_mst(g.n, g.src_edges.view_of(), g.targets.view_of(), g.signed_weights.view_of()) catch { graph.GraphError { .. } => return false }
+            let k = blood_algos.graph.kruskal_mst(g.n, g.src_edges.view_of(), g.targets.view_of(), g.signed_weights.view_of()) catch { blood_algos.graph.GraphError { .. } => return false }
             let (pc, pe, pw) = prim_oracle_mst(g.n, g.src_edges.view_of(), g.targets.view_of(), g.signed_weights.view_of())
             k.components == pc && k.edge_indices.len() == pe && k.total_weight == pw
         },
@@ -365,7 +365,7 @@ priv fn gen_float_vec(mut t: std.Tape) -> FloatVecCase {
 
 priv fn radix_f64_ok(c: FloatVecCase) -> bool {
     let n: u64 = c.vals.len()
-    let perm: Vec<i32> = core.radix_sort_f64_perm(c.vals.view_of(), n)
+    let perm: Vec<i32> = blood_algos.core.radix_sort_f64_perm(c.vals.view_of(), n)
     if perm.len() != n { return false }
     let seen: Vec<u8> = Vec.filled<u8>(n, 0u8)
     for i in 0u64..n {
@@ -438,13 +438,13 @@ priv fn brute_hex_bfs(rad: i64, blocked: [u8]) -> Vec<i64> {
 }
 
 priv fn hex_bfs_matches_weighted(c: HexCase) -> bool {
-    let f = search.HexFlowField.new(c.rad) catch { search.SearchError { .. } => return false }
+    let f = blood_algos.search.HexFlowField.new(c.rad) catch { blood_algos.search.SearchError { .. } => return false }
     let goals: Vec<i64> = [0i64, 0i64]
     let exp: Vec<i64> = brute_hex_bfs(c.rad, c.blocked.view_of())
     let exp_reach: u64 = 0u64
     let span: u64 = (c.rad * 2i64 + 1i64).to_u64()
     for i in 0u64..exp.len() { if exp[i] >= 0i64 { exp_reach += 1u64 } }
-    let n1: u64 = f.compute_bfs(goals.view_of(), c.blocked.view_of()) catch { search.SearchError { .. } => return false }
+    let n1: u64 = f.compute_bfs(goals.view_of(), c.blocked.view_of()) catch { blood_algos.search.SearchError { .. } => return false }
     if n1 != exp_reach { return false }
     for q in -c.rad..(c.rad + 1i64) {
         for r in -c.rad..(c.rad + 1i64) {
@@ -452,7 +452,7 @@ priv fn hex_bfs_matches_weighted(c: HexCase) -> bool {
             if f.distance_at(q, r) != exp[gi] { return false }
         }
     }
-    let n2: u64 = f.compute_weighted(goals.view_of(), c.costs.view_of()) catch { search.SearchError { .. } => return false }
+    let n2: u64 = f.compute_weighted(goals.view_of(), c.costs.view_of()) catch { blood_algos.search.SearchError { .. } => return false }
     if n2 != exp_reach { return false }
     for q in -c.rad..(c.rad + 1i64) {
         for r in -c.rad..(c.rad + 1i64) {
@@ -468,7 +468,7 @@ test "verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f
         verify.TrialOptions { seed: 0x5ea2_0001u64, trials: 200u64, name: "astar_vs_bfs" },
         gen_maze_case,
         |m| {
-            let a = search.GridAStar.new(m.w, m.h)
+            let a = blood_algos.search.GridAStar.new(m.w, m.h)
             let out_r: Vec<i32> = Vec.filled<i32>(m.w * m.h, 0i32)
             let out_h: Vec<i32> = Vec.filled<i32>(m.w * m.h, 0i32)
             let lr: u64 = a.find_4_radix(m.blocked.view_of(), 0u64, 0u64, m.w - 1u64, m.h - 1u64, mut out_r.view_of_mut())
@@ -482,7 +482,7 @@ test "verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f
         verify.TrialOptions { seed: 0x5ea2_0002u64, trials: 150u64, name: "astar8_octile_path_vs_dijkstra" },
         gen_maze_case,
         |m| {
-            let a = search.GridAStar.new(m.w, m.h)
+            let a = blood_algos.search.GridAStar.new(m.w, m.h)
             let out8: Vec<i32> = Vec.filled<i32>(m.w * m.h, -1i32)
             let got: u32 = a.find_8_octile(m.blocked.view_of(), 0u64, 0u64, m.w - 1u64, m.h - 1u64, mut out8.view_of_mut())
             let exp: u32 = octile_dijkstra_oracle(m)

@@ -1,4 +1,4 @@
-namespace spatial
+namespace blood_algos.spatial
 
 priv const MIN_SUBNORMAL: f64 = 4.9406564584124654e-324
 priv const HIDDEN_BIT: u64 = 0x0010_0000_0000_0000u64

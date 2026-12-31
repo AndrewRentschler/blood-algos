@@ -1,4 +1,4 @@
-namespace spatial_par
+namespace blood_algos.spatial_par
 
 priv const NUM_CHUNKS: u64 = 16u64
 priv const NUM_BUCKETS: u64 = 16u64
@@ -50,7 +50,7 @@ pub fn build_hilbert_keys_par(coords: [f64], count: u64, min_x: f64, min_y: f64,
             let cy: f64 = coords[p + 1u64] * 0.5 + coords[p + 3u64] * 0.5
             let dx_f: f64 = if half_x { cx * 0.5 - min_xh } else { cx - min_x }
             let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
-            kv[i] = core.hilbert_xy32(spatial.quantize_hilbert32_axis(dx_f, inv_w), spatial.quantize_hilbert32_axis(dy_f, inv_h))
+            kv[i] = blood_algos.core.hilbert_xy32(blood_algos.spatial.quantize_hilbert32_axis(dx_f, inv_w), blood_algos.spatial.quantize_hilbert32_axis(dy_f, inv_h))
         }
         return keys
     }
@@ -62,7 +62,7 @@ pub fn build_hilbert_keys_par(coords: [f64], count: u64, min_x: f64, min_y: f64,
             let cy: f64 = coords[p + 1u64] * 0.5 + coords[p + 3u64] * 0.5
             let dx_f: f64 = if half_x { cx * 0.5 - min_xh } else { cx - min_x }
             let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
-            chunk[j] = core.hilbert_xy32(spatial.quantize_hilbert32_axis(dx_f, inv_w), spatial.quantize_hilbert32_axis(dy_f, inv_h))
+            chunk[j] = blood_algos.core.hilbert_xy32(blood_algos.spatial.quantize_hilbert32_axis(dx_f, inv_w), blood_algos.spatial.quantize_hilbert32_axis(dy_f, inv_h))
         }
     }
     keys
@@ -103,7 +103,7 @@ priv fn parallel_hilbert_bin16(coords: [f64], count: u64, min_x: f64, min_y: f64
                 let cy: f64 = cs[p + 1u64] * 0.5 + cs[p + 3u64] * 0.5
                 let dx_f: f64 = if half_x { cx * 0.5 - min_xh } else { cx - min_x }
                 let dy_f: f64 = if half_y { cy * 0.5 - min_yh } else { cy - min_y }
-                let k: u64 = core.hilbert_xy32(spatial.quantize_hilbert32_axis(dx_f, inv_w), spatial.quantize_hilbert32_axis(dy_f, inv_h)).to_u64()
+                let k: u64 = blood_algos.core.hilbert_xy32(blood_algos.spatial.quantize_hilbert32_axis(dx_f, inv_w), blood_algos.spatial.quantize_hilbert32_axis(dy_f, inv_h)).to_u64()
                 bins[k >> 28u64].push((k << 32u64) | i)
             }
         }
@@ -201,14 +201,14 @@ pub fn build_sorted_perm_par(coords: [f64], count: u64, min_x: f64, min_y: f64, 
 
 /// Opt-in end-to-end parallel `FlatRTree` build (`caps: [.Scheduler]`, zero unsafe).
 /// Parallelizes validation/bbox reduction, Hilbert binning, 16-bucket LSD sort, and leaf SoA gather.
-/// Produces bit-exact trees matching `spatial.FlatRTree.build_from_flat`.
+/// Produces bit-exact trees matching `blood_algos.spatial.FlatRTree.build_from_flat`.
 @overflow(wrap)
-pub fn build_from_flat_par(coords: [f64], count: u64, node_size_arg: u64) -> spatial.FlatRTree
+pub fn build_from_flat_par(coords: [f64], count: u64, node_size_arg: u64) -> blood_algos.spatial.FlatRTree
     needs { std.tasks.Tasks }
-    fails { spatial.InvalidBox }
+    fails { blood_algos.spatial.InvalidBox }
 {
-    if count < 16_384u64 || node_size_arg >= count { return spatial.FlatRTree.build_from_flat(coords, count, node_size_arg)? }
-    if count > 0x3fff_ffffu64 || coords.len < count * 4u64 { fail spatial.InvalidBox {} }
+    if count < 16_384u64 || node_size_arg >= count { return blood_algos.spatial.FlatRTree.build_from_flat(coords, count, node_size_arg)? }
+    if count > 0x3fff_ffffu64 || coords.len < count * 4u64 { fail blood_algos.spatial.InvalidBox {} }
     let chunk_size: u64 = (count + NUM_CHUNKS - 1u64) / NUM_CHUNKS
     let cids: Vec<u64> = Vec.with_capacity<u64>(NUM_CHUNKS)
     for ci in 0u64..NUM_CHUNKS { cids.push(ci) }
@@ -240,7 +240,7 @@ pub fn build_from_flat_par(coords: [f64], count: u64, node_size_arg: u64) -> spa
     let max_x: f64 = std.f64.NEG_INFINITY; let max_y: f64 = std.f64.NEG_INFINITY
     for ci in 0u64..bboxes.len() {
         let bb: ChunkBBox = bboxes[ci]
-        if !bb.ok { fail spatial.InvalidBox {} }
+        if !bb.ok { fail blood_algos.spatial.InvalidBox {} }
         if bb.min_x < min_x { min_x = bb.min_x }; if bb.min_y < min_y { min_y = bb.min_y }
         if bb.max_x > max_x { max_x = bb.max_x }; if bb.max_y > max_y { max_y = bb.max_y }
     }
@@ -276,7 +276,7 @@ pub fn build_from_flat_par(coords: [f64], count: u64, node_size_arg: u64) -> spa
         BucketLeaves { bx0: lx0, by0: ly0, bx1: lx1, by1: ly1, indices: lix }
     }
     // Stage 4: Contiguous SoA assembly + bottom-up internal tree levels
-    let (total_nodes, _levels) = spatial.FlatRTree.soa_layout(count, node_size_arg)
+    let (total_nodes, _levels) = blood_algos.spatial.FlatRTree.soa_layout(count, node_size_arg)
     let bx0: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
     let by0: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
     let bx1: Vec<f64> = Vec.filled<f64>(total_nodes, 0.0)
@@ -305,5 +305,5 @@ pub fn build_from_flat_par(coords: [f64], count: u64, node_size_arg: u64) -> spa
         }
         wi += blen
     }
-    spatial.FlatRTree.build_from_sorted_soa(move bx0, move by0, move bx1, move by1, move indices, count, node_size_arg, min_x, min_y, max_x, max_y)?
+    blood_algos.spatial.FlatRTree.build_from_sorted_soa(move bx0, move by0, move bx1, move by1, move indices, count, node_size_arg, min_x, min_y, max_x, max_y)?
 }

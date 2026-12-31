@@ -1,7 +1,7 @@
 // Kernel: HexFlowField uses power-of-two axial stride bit-indexing, generation-stamped arrays, and monotone RadixHeap Dijkstra.
 // Reference: verify_suite/algo_verify_tests.blood#hex_bfs_matches_weighted
 // Test: verify_suite/algo_verify_tests.blood#verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f64_perm
-namespace search
+namespace blood_algos.search
 
 priv const SQRT3_HALF: f64 = 0.8660254037844386
 priv const SQRT3: f64 = 1.7320508075688772
@@ -46,7 +46,7 @@ pub struct HexFlowField {
 pub fn HexFlowField.new(radius: i64) -> HexFlowField fails { SearchError } {
     if radius < 0i64 || radius > MAX_HEX_RADIUS { fail SearchError {} }
     let span: u64 = (radius * 2i64 + 1i64).to_u64()
-    let stride: u64 = core.next_pow2_u64(span)
+    let stride: u64 = blood_algos.core.next_pow2_u64(span)
     let size: u64 = stride * span
     let shift: u64 = 63u64 - std.u64.leading_zeros(stride)
     HexFlowField {

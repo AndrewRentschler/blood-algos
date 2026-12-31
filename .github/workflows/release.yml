@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-cdylib:
+    name: Build & Verify (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+            archive: blood-0.0.25-linux-x86_64.tar.gz
+            sha256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+            asset: libblood_algos_ffi-linux-x86_64.so
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            archive: blood-0.0.25-linux-arm64.tar.gz
+            sha256: "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
+            asset: libblood_algos_ffi-linux-arm64.so
+          - target: darwin-arm64
+            runner: macos-15
+            archive: blood-0.0.25-macos-arm64.tar.gz
+            sha256: "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"
+            asset: libblood_algos_ffi-darwin-arm64.dylib
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe019c62421857d6 # v2
+
+      - name: Install Clang + sanitizer runtimes (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang
+          CLANG_MAJOR="$(clang -dumpversion | cut -d. -f1)"
+          sudo apt-get install -y -qq "libclang-rt-${CLANG_MAJOR}-dev" || true
+          clang --version
+
+      - name: Install Blood 0.0.25 (verified SHA-256)
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          BLOOD_SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          URL="https://github.com/anomalyco/blood/releases/download/v0.0.25/${ARCHIVE}"
+          curl -fsSL -o "/tmp/${ARCHIVE}" "${URL}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${BLOOD_SHA256}  /tmp/${ARCHIVE}" | sha256sum -c -
+          else
+            echo "${BLOOD_SHA256}  /tmp/${ARCHIVE}" | shasum -a 256 -c -
+          fi
+          mkdir -p "$HOME/.blood/toolchains/v0.0.25" "$HOME/.blood/bin"
+          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchains/v0.0.25"
+          ln -sfn "toolchains/v0.0.25" "$HOME/.blood/default"
+          ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Verify full suite on ${{ matrix.target }}
+        env:
+          BLOOD_TOOLCHAIN: local
+          REQUIRE_BUN: "1"
+        run: ./scripts/verify_all.sh
+
+      - name: Build release cdylib and C header
+        env:
+          BLOOD_TOOLCHAIN: local
+          ASSET_NAME: ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          blood build blood_algos.ffi --release --lto thin --emit cdylib \
+            --emit-header=dist/blood_algos_ffi.h \
+            -o "dist/${ASSET_NAME}"
+          cmp -s dist/blood_algos_ffi.h ffi_spike/blood_algos_ffi.h
+          ls -lh dist/
+
+      - name: Upload platform artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cdylib-${{ matrix.target }}
+          path: dist/
+
+  publish:
+    name: Publish GitHub Release
+    needs: build-cdylib
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Assemble release assets and verify headers match
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp artifacts/cdylib-linux-x86_64/libblood_algos_ffi-linux-x86_64.so release-assets/
+          cp artifacts/cdylib-linux-arm64/libblood_algos_ffi-linux-arm64.so release-assets/
+          cp artifacts/cdylib-darwin-arm64/libblood_algos_ffi-darwin-arm64.dylib release-assets/
+          cmp -s artifacts/cdylib-linux-x86_64/blood_algos_ffi.h artifacts/cdylib-linux-arm64/blood_algos_ffi.h
+          cmp -s artifacts/cdylib-linux-x86_64/blood_algos_ffi.h artifacts/cdylib-darwin-arm64/blood_algos_ffi.h
+          cp artifacts/cdylib-linux-x86_64/blood_algos_ffi.h release-assets/
+          (cd release-assets && sha256sum libblood_algos_ffi-* blood_algos_ffi.h > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          NOTES="Safe Blood algorithm library packages (\`blood_algos.*\` via \`blood pkg add github:AndrewRentschler/blood-algos@${TAG} --path <pkg>\`) plus prebuilt \`--emit cdylib\` C ABI shared libraries (\`caps: []\`, \`0 std.Unsafe\`, \`_setjmp\` trap firewall) verified on Linux x86_64, Linux arm64, and macOS arm64."
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${TAG}" release-assets/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${TAG}" \
+              --notes "${NOTES}"
+          fi

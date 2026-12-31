@@ -1,4 +1,4 @@
-namespace grids
+namespace blood_algos.grids
 
 priv fn brute_edt_sq(blocked: [u8], w: u64, h: u64) -> Vec<f64> {
     let n: u64 = w * h
@@ -26,7 +26,7 @@ priv fn brute_edt_sq(blocked: [u8], w: u64, h: u64) -> Vec<f64> {
 test "euclidean_distance_transform_sq matches brute force on non-square, empty, and full grids" {
     let w: u64 = 13u64
     let h: u64 = 9u64
-    let rng = core.Prng.new(0x1234_5678u32)
+    let rng = blood_algos.core.Prng.new(0x1234_5678u32)
     let blocked: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
     for i in 0u64..(w * h) {
         if rng.next_int(7u32) == 0u32 { blocked[i] = 1u8 }
@@ -59,7 +59,7 @@ test "euclidean_distance_transform_sq matches brute force on non-square, empty, 
 test "parabolic_envelope_2d matches brute force over weighted surfaces" {
     let w: u64 = 7u64
     let h: u64 = 5u64
-    let rng = core.Prng.new(0x9e37_79b9u32)
+    let rng = blood_algos.core.Prng.new(0x9e37_79b9u32)
     let cost: Vec<f64> = Vec.filled<f64>(w * h, 0.0)
     for i in 0u64..(w * h) {
         cost[i] = if rng.next_int(3u32) == 0u32 { std.f64.INFINITY } else { rng.next_int(25u32).to_f64() * 0.5 }

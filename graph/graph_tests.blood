@@ -1,4 +1,4 @@
-namespace graph
+namespace blood_algos.graph
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn zero_alloc_dijkstra_check(
@@ -119,9 +119,9 @@ test "dijkstra_csr, kruskal_mst, and topological_sort_csr match exact hand-compu
     assert !topo_self.is_dag
 }
 
-test "core.radix_sort_f64_perm handles negative floats, -0.0, ties, and N=200" {
+test "blood_algos.core.radix_sort_f64_perm handles negative floats, -0.0, ties, and N=200" {
     let vals: Vec<f64> = Vec.with_capacity<f64>(200u64)
-    let r = core.Prng.new(0x1234_5678u32)
+    let r = blood_algos.core.Prng.new(0x1234_5678u32)
     for i in 0u64..200u64 {
         if i == 50u64 { vals.push(-0.0) }
         else if i == 51u64 { vals.push(0.0) }
@@ -130,7 +130,7 @@ test "core.radix_sort_f64_perm handles negative floats, -0.0, ties, and N=200" {
         else { vals.push(r.next_range(-1000.0, 1000.0)) }
     }
     let vv: [f64] = vals.view_of()
-    let perm: Vec<i32> = core.radix_sort_f64_perm(vv, 200u64)
+    let perm: Vec<i32> = blood_algos.core.radix_sort_f64_perm(vv, 200u64)
     assert perm.len() == 200u64
     for i in 1u64..200u64 {
         assert vv[perm[i - 1u64].to_u64()] <= vv[perm[i].to_u64()]

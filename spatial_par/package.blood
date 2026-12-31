@@ -1,9 +1,10 @@
 Package {
-    name: "spatial_par"
+    name: "blood_algos.spatial_par"
+    version: "0.1.0"
     caps: [.Scheduler]
     test_caps: [.Scheduler, .Clock, .Stdio]
     deps: [
-        Dep { name: "core" }
-        Dep { name: "spatial" }
+        Dep { name: "blood_algos.core" }
+        Dep { name: "blood_algos.spatial" }
     ]
 }

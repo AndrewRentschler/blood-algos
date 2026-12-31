@@ -1,10 +1,10 @@
 // Kernel: GridAStar uses power-of-two generation-stamped scratch arrays and 1-pass monotone RadixHeap pops.
 // Reference: verify_suite/algo_verify_tests.blood#bfs_grid_dist
 // Test: verify_suite/algo_verify_tests.blood#verify.compare: GridAStar (4-way + 8-way path), HexFlowField, radix_sort_f64_perm
-namespace search
+namespace blood_algos.search
 
 /// Zero-allocation reusable grid A* solver (4-way Manhattan or 8-way octile/Chebyshev integer costs).
-/// Uses generation-stamped arrays and `search.RadixHeap` (monotone consistent heuristic) with hoisted slices.
+/// Uses generation-stamped arrays and `blood_algos.search.RadixHeap` (monotone consistent heuristic) with hoisted slices.
 pub struct GridAStar {
     pub width: u64
     pub height: u64
@@ -17,7 +17,7 @@ pub struct GridAStar {
     priv closed_gen: Vec<u32>
     priv gen: u32
     priv heap: RadixHeap
-    priv nheap: core.NumericMinHeap
+    priv nheap: blood_algos.core.NumericMinHeap
 }
 
 pub fn GridAStar.new(width: u64, height: u64) -> GridAStar {
@@ -37,7 +37,7 @@ pub fn GridAStar.new(width: u64, height: u64) -> GridAStar {
         closed_gen: Vec.filled<u32>(n, 0u32),
         gen: 0u32,
         heap: RadixHeap.new(if n < 256u64 { 16u64 } else { 1024u64 }),
-        nheap: core.NumericMinHeap.new(if n < 256u64 { 16u64 } else { 1024u64 }),
+        nheap: blood_algos.core.NumericMinHeap.new(if n < 256u64 { 16u64 } else { 1024u64 }),
     }
 }
 
@@ -151,7 +151,7 @@ pub fn GridAStar.find_4_radix(mut a: GridAStar, blocked: [u8], sx: u64, sy: u64,
     len
 }
 
-/// Shortest 4-connected path backed by 4-ary `core.NumericMinHeap` (for apples-to-apples comparison vs `RadixHeap`).
+/// Shortest 4-connected path backed by 4-ary `blood_algos.core.NumericMinHeap` (for apples-to-apples comparison vs `RadixHeap`).
 @overflow(wrap)
 pub fn GridAStar.find_4_heap(mut a: GridAStar, blocked: [u8], sx: u64, sy: u64, gx: u64, gy: u64, mut out: [i32]) -> u64 {
     let w: u64 = a.width

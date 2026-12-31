@@ -241,7 +241,7 @@ const cardW = (W - 2 * PAD_X - cardGap) / 2;
 lines.push(`  <rect x="${PAD_X}" y="${CARDS_Y}" width="${cardW.toFixed(1)}" height="${CARDS_H}" rx="8" fill="#161b22" stroke="#30363d" />`);
 lines.push(`  <text x="${PAD_X + 14}" y="${CARDS_Y + 21}" class="sans" font-size="11.5" font-weight="600" fill="#8b949e">Parallel 1M R-Tree Build (spatial_par · caps: [.Scheduler] · 0 Unsafe)</text>`);
 lines.push(`  <text x="${PAD_X + 14}" y="${CARDS_Y + 43}" class="mono" font-size="15" font-weight="700" fill="#3fb950">${fmtLatency(parMt.median_ns)} <tspan class="sans" font-size="12" font-weight="500" fill="#c9d1d9">(${parVsSeq.toFixed(2)}× seq Blood · ${parVsC.toFixed(2)}× 1T C)</tspan></text>`);
-lines.push(`  <text x="${PAD_X + 14}" y="${CARDS_Y + 58}" class="sans" font-size="10.5" fill="#8b949e">Verified data-race-free under blood test --release --tsan spatial_par</text>`);
+lines.push(`  <text x="${PAD_X + 14}" y="${CARDS_Y + 58}" class="sans" font-size="10.5" fill="#8b949e">Verified data-race-free under blood test --release --tsan blood_algos.spatial_par</text>`);
 
 // Card 2: bun:ffi
 const card2X = PAD_X + cardW + cardGap;

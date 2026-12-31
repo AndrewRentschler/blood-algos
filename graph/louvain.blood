@@ -1,4 +1,4 @@
-namespace graph
+namespace blood_algos.graph
 
 pub struct UndirectedCsr {
     pub node_count: u64

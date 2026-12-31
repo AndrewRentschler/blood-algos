@@ -1,4 +1,4 @@
-namespace graph
+namespace blood_algos.graph
 
 @derive(Copy, Eq, Show)
 pub struct GraphError {}

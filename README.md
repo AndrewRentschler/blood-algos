@@ -108,18 +108,44 @@ Fast code with subtle bugs is worthless. Every commit must pass `./scripts/verif
 
 <!-- workspace packages and capabilities matching workspace.blood and */package.blood -->
 
-| Package | Capabilities | What Lives Here |
-|---|---|---|
-| [`core/`](core/) | `caps: []` | Deterministic `Prng` (`xoshiro128**`), 64-bit FNV-1a, 32-bit Skilling Hilbert & Morton encoding, LSD radix permutations (`u16`/`u32`/`f64`), 4-ary branchless `NumericMinHeap` |
-| [`grids/`](grids/) | `caps: []` | Exact Felzenszwalb–Huttenlocher `O(W·H)` 2D Euclidean Distance Transform, obstacle inflation, 4/8-way connected regions |
-| [`spatial/`](spatial/) | `caps: []` | SoA `FlatRTree` (dual-heap kNN, subnormal/extreme IEEE-754 exact fallback, zero-copy slice queries), `BigInt` kNN oracle, 6 mutation gates |
-| [`spatial_par/`](spatial_par/) | `caps: [.Scheduler]` | Opt-in 4-stage parallel `FlatRTree` builder using `std.tasks` (`97.4%` loop-proved pure stages) |
-| [`search/`](search/) | `caps: []` | 1-pass `RadixHeap`, zero-alloc `GridAStar`, `HexFlowField` (BFS + weighted Dijkstra), Rabin `JpsPlusPathfinder`, SWAR goal-bounding bakers |
-| [`graph/`](graph/) | `caps: []` | `UnionFind`, iterative CSR `tarjan_scc_csr`, addressable `RadixHeap64` `DijkstraRunner`, 256-bucket Filter-Kruskal, Kahn topological sort, multi-level `louvain_communities` |
-| [`geo/`](geo/) | `caps: []` | Adaptive Shewchuk + `BigInt` `orient2d` / `in_circle2d`, sweephull `delaunay_triangulate`, Voronoi circumcenters, exact mesh verifier |
-| [`ffi_spike/`](ffi_spike/) | `caps: []` | `--emit cdylib` C ABI bridge (`blood_algos_ffi.h`), zero-copy SoA exports, trap-firewall + `bun:ffi` harness |
-| [`verify_suite/`](verify_suite/) | `caps: []` | Cross-package `verify.compare` differential fuzz suites (`pkg/verify` pinned in `package.lock`) |
-| `bench_*` & [`bench/`](bench/) | `[.Env, .Stdio, .Clock]` *(+ `.Scheduler` for `bench_rtree_par`)* | 4 Blood harnesses (`bench_rtree`, `bench_rtree_par`, `bench_algos`, `bench_wave4`), standalone matched C/Rust/`flatbush` peers, 6 interleaved runners, and all 38 JSON receipts |
+| Package (`--path`) | Package Name (`version: "0.1.0"`) | Capabilities | What Lives Here |
+|---|---|---|---|
+| [`core/`](core/) | `blood_algos.core` | `caps: []` | Deterministic `Prng` (`xoshiro128**`), 64-bit FNV-1a, 32-bit Skilling Hilbert & Morton encoding, LSD radix permutations (`u16`/`u32`/`f64`), 4-ary branchless `NumericMinHeap` |
+| [`grids/`](grids/) | `blood_algos.grids` | `caps: []` | Exact Felzenszwalb–Huttenlocher `O(W·H)` 2D Euclidean Distance Transform, obstacle inflation, 4/8-way connected regions |
+| [`spatial/`](spatial/) | `blood_algos.spatial` | `caps: []` | SoA `FlatRTree` (dual-heap kNN, subnormal/extreme IEEE-754 exact fallback, zero-copy slice queries), `BigInt` kNN oracle, 6 mutation gates |
+| [`spatial_par/`](spatial_par/) | `blood_algos.spatial_par` | `caps: [.Scheduler]` | Opt-in 4-stage parallel `FlatRTree` builder using `std.tasks` (`97.4%` loop-proved pure stages) |
+| [`search/`](search/) | `blood_algos.search` | `caps: []` | 1-pass `RadixHeap`, zero-alloc `GridAStar`, `HexFlowField` (BFS + weighted Dijkstra), Rabin `JpsPlusPathfinder`, SWAR goal-bounding bakers |
+| [`graph/`](graph/) | `blood_algos.graph` | `caps: []` | `UnionFind`, iterative CSR `tarjan_scc_csr`, addressable `RadixHeap64` `DijkstraRunner`, 256-bucket Filter-Kruskal, Kahn topological sort, multi-level `louvain_communities` |
+| [`geo/`](geo/) | `blood_algos.geo` | `caps: []` | Adaptive Shewchuk + `BigInt` `orient2d` / `in_circle2d`, sweephull `delaunay_triangulate`, Voronoi circumcenters, exact mesh verifier |
+| [`ffi_spike/`](ffi_spike/) | `blood_algos.ffi` | `caps: []` | `--emit cdylib` C ABI bridge (`blood_algos_ffi.h`), zero-copy SoA exports, trap-firewall + `bun:ffi` harness |
+| [`verify_suite/`](verify_suite/) | `verify_suite` | `caps: []` | Cross-package `verify.compare` differential fuzz suites (`pkg/verify` pinned in `package.lock`) |
+| `bench_*` & [`bench/`](bench/) | `bench_*` | `[.Env, .Stdio, .Clock]` *(+ `.Scheduler` for `bench_rtree_par`)* | 4 Blood harnesses (`bench_rtree`, `bench_rtree_par`, `bench_algos`, `bench_wave4`), standalone matched C/Rust/`flatbush` peers, 6 interleaved runners, and all 38 JSON receipts |
+
+---
+
+## Use in Your Own Project
+
+Every library package is namespaced under `blood_algos.*` (avoiding Blood's reserved `core` root and official `pkg/graph` collision) so external Blood projects can fetch only the domains they need directly from GitHub tags—sibling dependencies (`blood_algos.core`, `blood_algos.spatial`) follow automatically inside `package.lock`:
+
+```sh
+# Add any pure caps: [] package from a tagged release
+blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --path spatial
+blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --path graph
+
+# Opt-in multi-threaded R-Tree builder (requires .Scheduler in your package caps)
+blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --path spatial_par --caps=.Scheduler
+
+blood pkg lock
+```
+
+Then call them directly via their `blood_algos.*` namespaces:
+
+```blood
+let tree = blood_algos.spatial.FlatRTree.build_from_flat(boxes.view_of(), n, 16u64)?
+let mst = blood_algos.graph.kruskal_mst(v, src, dst, weights)?
+```
+
+**Using from Bun / C / Python via `cdylib`:** Tagged releases (`v*`) attach prebuilt `libblood_algos_ffi-{darwin-arm64.dylib,linux-x86_64.so,linux-arm64.so}` shared libraries, `blood_algos_ffi.h`, and `SHA256SUMS.txt` on the [Releases](https://github.com/AndrewRentschler/blood-algos/releases) page (see [`ffi_spike/bun_ffi_test.ts`](ffi_spike/bun_ffi_test.ts) for the `bun:ffi` binding).
 
 ---
 
@@ -134,8 +160,8 @@ Requires `blood` (`0.0.25` or `0.0.20`), `bun` (`>= 1.1`), and optionally `clang
 bun install --frozen-lockfile --cwd bench/ts
 
 # 2. Run the full verification suite (check, 0-finding lint, safe-tier scan,
-#    52/52 tests under SCRUB/guard/asan/ubsan + --tsan spatial_par,
-#    cdylib header diff, 9/9 bun:ffi gate)
+#    52/52 tests under SCRUB/guard/asan/ubsan + --tsan blood_algos.spatial_par,
+#    cdylib header diff, 9/9 bun:ffi gate, external blood pkg lock/test smoke check)
 ./scripts/verify_all.sh
 
 # 3. Build all release (--lto thin) Blood, C, Rust, and cdylib binaries

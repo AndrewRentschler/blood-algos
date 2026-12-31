@@ -1,4 +1,4 @@
-namespace graph
+namespace blood_algos.graph
 
 /// Flat disjoint-set (Union-Find) with path halving and union by rank.
 /// Safe zero-`unsafe` (`caps: []`) implementation. Zero per-op allocations.
