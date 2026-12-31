@@ -129,11 +129,11 @@ Every library package is namespaced under `blood_algos.*` (avoiding Blood's rese
 
 ```sh
 # Add any pure caps: [] package from a tagged release
-blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --path spatial
-blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --path graph
+blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --name blood_algos.spatial --path spatial
+blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --name blood_algos.graph --path graph
 
 # Opt-in multi-threaded R-Tree builder (requires .Scheduler in your package caps)
-blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --path spatial_par --caps=.Scheduler
+blood pkg add github:AndrewRentschler/blood-algos@v0.1.0 --name blood_algos.spatial_par --path spatial_par --caps=.Scheduler
 
 blood pkg lock
 ```

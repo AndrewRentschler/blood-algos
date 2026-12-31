@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe019c62421857d6 # v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install Clang + sanitizer runtimes (Linux)
         if: runner.os == 'Linux'
@@ -127,7 +127,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          NOTES="Safe Blood algorithm library packages (\`blood_algos.*\` via \`blood pkg add github:AndrewRentschler/blood-algos@${TAG} --path <pkg>\`) plus prebuilt \`--emit cdylib\` C ABI shared libraries (\`caps: []\`, \`0 std.Unsafe\`, \`_setjmp\` trap firewall) verified on Linux x86_64, Linux arm64, and macOS arm64."
+          NOTES="Safe Blood algorithm library packages (\`blood_algos.*\` via \`blood pkg add github:AndrewRentschler/blood-algos@${TAG} --name blood_algos.<pkg> --path <pkg>\`) plus prebuilt \`--emit cdylib\` C ABI shared libraries (\`caps: []\`, \`0 std.Unsafe\`, \`_setjmp\` trap firewall) verified on Linux x86_64, Linux arm64, and macOS arm64."
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber --repo "${GITHUB_REPOSITORY}"
           else
